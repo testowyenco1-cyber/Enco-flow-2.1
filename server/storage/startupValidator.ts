@@ -239,6 +239,14 @@ export async function initializeAndValidateEnvironment(options: StartupOptions =
   try {
     if (!executor) {
       const dbConfig = resolveDbConnectionConfig(env, paths.pgDataDir);
+      if (isProd && dbConfig.mode !== 'postgres') {
+        return fail(
+          'POSTGRES_REQUIRED_IN_PRODUCTION',
+          'W środowisku produkcyjnym wymagane jest zewnętrzne PostgreSQL. Ustaw DATABASE_URL albo PGHOST, PGPORT, PGUSER, PGPASSWORD i PGDATABASE. Wbudowana baza PGlite nie może być używana jako baza produkcyjna.',
+          3,
+          'Wymagane zewnętrzne PostgreSQL',
+        );
+      }
       if (dbConfig.mode === 'pglite' && dbConfig.pgDataDir && !fs.existsSync(dbConfig.pgDataDir)) {
         // Do not pre-create PGDATA if manifest already exists without DB!
         // We check disk first before initializing embedded PGDATA.
