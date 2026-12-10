@@ -455,6 +455,43 @@ test('Backup creation, SHA-256 tamper detection, isolated sandbox test-restore, 
       JSON.stringify({ retained: true, sequence: 3 }),
     ],
   );
+  await db.query('UPDATE bom_rule_version_counter SET last_version = 1 WHERE id = 1');
+  await db.query(
+    `INSERT INTO bom_rule_sets (
+       id, version, title, source_description, status, rules,
+       created_by_user_id, created_by_name, published_by_user_id, published_by_name, published_at
+     ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $7, $8, NOW())`,
+    [
+      'backup_bom_rules_1', 1, 'Backup reguł BOM', 'Zatwierdzony zestaw testowy',
+      'ACTIVE', JSON.stringify([{ id: 'backup_rule_1', sourceReference: 'BACKUP_TEST' }]),
+      backupActorId, 'Critical User',
+    ],
+  );
+  await db.query(
+    `INSERT INTO bom_manual_exceptions (
+       id, order_id, station_id, action, line, reason, created_by_user_id, created_by_name
+     ) VALUES ($1, $2, $3, 'ADD', $4::jsonb, $5, $6, $7)`,
+    [
+      'backup_bom_exception_1', 'backup_order_1', 'backup_station_1',
+      JSON.stringify({ componentCode: 'BACKUP-MANUAL-1', name: 'Ręczna pozycja testowa', quantity: 1, unit: 'szt.' }),
+      'Wyjątek do testu backupu BOM', backupActorId, 'Critical User',
+    ],
+  );
+  await db.query(
+    `INSERT INTO bom_calculations (
+       id, order_id, station_id, rule_set_id, rule_set_version,
+       input_snapshot, lines, manual_exceptions, diff,
+       calculated_by_user_id, calculated_by_name
+     ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, $10, $11)`,
+    [
+      'backup_bom_calc_1', 'backup_order_1', 'backup_station_1', 'backup_bom_rules_1', 1,
+      JSON.stringify({ stationCode: 'ST-1', inputSnapshot: { stationType: 'NZ' } }),
+      JSON.stringify([{ id: 'manual:backup', componentCode: 'BACKUP-MANUAL-1', quantity: 1, unit: 'szt.', isExcluded: false }]),
+      JSON.stringify([{ id: 'backup_bom_exception_1', action: 'ADD', reason: 'Wyjątek do testu backupu BOM' }]),
+      JSON.stringify({ added: [], removed: [], changed: [] }),
+      backupActorId, 'Critical User',
+    ],
+  );
 
   const sampleDocPath = path.join(paths.ordersFilesDir, 'ZL_2026_001', '03_Rozdzielnica_SN', 'schema.txt');
   fs.mkdirSync(path.dirname(sampleDocPath), { recursive: true });
@@ -505,6 +542,10 @@ test('Backup creation, SHA-256 tamper detection, isolated sandbox test-restore, 
   await db.query('DELETE FROM door_orders WHERE id = $1', ['backup_door_1']);
   await db.query('DELETE FROM app_configurations WHERE config_key = $1', ['backup.test.config']);
   await db.query('DELETE FROM notifications WHERE id = $1', ['backup_notification_1']);
+  await db.query('DELETE FROM bom_calculations WHERE id = $1', ['backup_bom_calc_1']);
+  await db.query('DELETE FROM bom_manual_exceptions WHERE id = $1', ['backup_bom_exception_1']);
+  await db.query('DELETE FROM bom_rule_sets WHERE id = $1', ['backup_bom_rules_1']);
+  await db.query('UPDATE bom_rule_version_counter SET last_version = 0 WHERE id = 1');
   await db.query('DELETE FROM order_stations WHERE id = $1', ['backup_station_1']);
   await db.query('DELETE FROM orders WHERE id = $1', ['backup_order_1']);
 
@@ -561,6 +602,35 @@ test('Backup creation, SHA-256 tamper detection, isolated sandbox test-restore, 
   assert.equal(restoredNotification.rows[0]?.title, 'Zadanie przypisane');
   assert.equal(restoredNotification.rows[0]?.message, 'Powiadomienie musi wrócić z kopii');
   assert.deepEqual(restoredNotification.rows[0]?.metadata, { retained: true, sequence: 3 });
+
+  const restoredBomRule = await db.query<{ version: number; status: string; source_description: string }>(
+    'SELECT version, status, source_description FROM bom_rule_sets WHERE id = $1',
+    ['backup_bom_rules_1'],
+  );
+  assert.equal(Number(restoredBomRule.rows[0]?.version), 1);
+  assert.equal(restoredBomRule.rows[0]?.status, 'ACTIVE');
+  assert.equal(restoredBomRule.rows[0]?.source_description, 'Zatwierdzony zestaw testowy');
+
+  const restoredBomException = await db.query<{ action: string; reason: string; line: any }>(
+    'SELECT action, reason, line FROM bom_manual_exceptions WHERE id = $1',
+    ['backup_bom_exception_1'],
+  );
+  assert.equal(restoredBomException.rows[0]?.action, 'ADD');
+  assert.equal(restoredBomException.rows[0]?.reason, 'Wyjątek do testu backupu BOM');
+  assert.equal(restoredBomException.rows[0]?.line.componentCode, 'BACKUP-MANUAL-1');
+
+  const restoredBomCalculation = await db.query<{ rule_set_version: number; lines: any; input_snapshot: any }>(
+    'SELECT rule_set_version, lines, input_snapshot FROM bom_calculations WHERE id = $1',
+    ['backup_bom_calc_1'],
+  );
+  assert.equal(Number(restoredBomCalculation.rows[0]?.rule_set_version), 1);
+  assert.equal(restoredBomCalculation.rows[0]?.lines[0].componentCode, 'BACKUP-MANUAL-1');
+  assert.equal(restoredBomCalculation.rows[0]?.input_snapshot.stationCode, 'ST-1');
+
+  const restoredBomCounter = await db.query<{ last_version: number }>(
+    'SELECT last_version FROM bom_rule_version_counter WHERE id = 1',
+  );
+  assert.equal(Number(restoredBomCounter.rows[0]?.last_version), 1);
 
   const preRestoreRows = await db.query<{ backup_type: string }>(
     `SELECT backup_type FROM system_backups WHERE id = $1`,
