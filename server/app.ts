@@ -13,6 +13,7 @@ import { importLegacyCustomersIfEmpty } from './modules/customers/customerServic
 import { registerOrderRoutes } from './modules/orders/orderRoutes.ts';
 import { importLegacyOrdersIfEmpty } from './modules/orders/orderService.ts';
 import { importLegacyTasksIfEmpty } from './modules/tasks/taskService.ts';
+import { importLegacySnSwitchgearIfEmpty } from './modules/snSwitchgear/snSwitchgearService.ts';
 import { registerFileRoutes } from './modules/files/fileRoutes.ts';
 import { registerLegacyBusinessRoutes } from './modules/legacy/legacyRoutes.ts';
 
@@ -33,6 +34,7 @@ export async function createConfiguredApp(
     legacyCustomersImportPath?: string;
     legacyOrdersImportPath?: string;
     legacyTasksImportPath?: string;
+    legacySnSwitchgearImportPath?: string;
   } = {},
 ): Promise<ConfiguredAppRuntime> {
   const startup = await initializeAndValidateEnvironment({
@@ -69,6 +71,10 @@ export async function createConfiguredApp(
     await importLegacyTasksIfEmpty(
       startup.executor,
       options.legacyTasksImportPath ?? path.join(legacyDir, 'tasks.json'),
+    );
+    await importLegacySnSwitchgearIfEmpty(
+      startup.executor,
+      options.legacySnSwitchgearImportPath ?? path.join(legacyDir, 'sn_switchgear.json'),
     );
   }
 
