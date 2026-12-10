@@ -2,7 +2,6 @@ import type { Express } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { randomBytes } from 'node:crypto';
-import { INITIAL_DOOR_ORDERS } from '../../../src/data/mockDoorOrders.ts';
 import {
   ALLOWED_AUTH_DEPARTMENTS,
   DEPARTMENT_LABELS,
@@ -16,6 +15,7 @@ import { listActiveTaskAssignees } from '../auth/authService.ts';
 import { getClientIp, type AuthenticatedRequest } from '../auth/authMiddleware.ts';
 import { createTask, deleteTask, listTasks, updateTaskStatus } from '../tasks/taskService.ts';
 import { listSnSwitchgear, saveSnSwitchgear, SnSwitchgearServiceError } from '../snSwitchgear/snSwitchgearService.ts';
+import { listDoorOrders, saveDoorOrders, resetDoorOrdersToDefaults, DoorOrderServiceError } from '../doorOrders/doorOrderService.ts';
 import type { DataRootPaths } from '../../storage/dataRoot.ts';
 
 const INITIAL_SN_CATALOG = {
@@ -101,79 +101,6 @@ function writeJsonAtomically(filePath: string, data: unknown): void {
   fs.renameSync(tempPath, filePath);
 }
 
-function mergeConcurrentValue(base: any, incoming: any, current: any, fieldPath: string, conflicts: string[]): any {
-  const equal = (a: any, b: any) => JSON.stringify(a) === JSON.stringify(b);
-  if (equal(incoming, base)) return current;
-  if (equal(current, base)) return incoming;
-  if (equal(incoming, current)) return current;
-
-  const isObject = (value: any) => value !== null && typeof value === 'object' && !Array.isArray(value);
-  if (isObject(base) && isObject(incoming) && isObject(current)) {
-    const merged: Record<string, any> = { ...current };
-    const keys = new Set([...Object.keys(base), ...Object.keys(incoming), ...Object.keys(current)]);
-    for (const key of keys) {
-      const p = fieldPath ? `${fieldPath}.${key}` : key;
-      const hasBase = Object.prototype.hasOwnProperty.call(base, key);
-      const hasIncoming = Object.prototype.hasOwnProperty.call(incoming, key);
-      const hasCurrent = Object.prototype.hasOwnProperty.call(current, key);
-      if ((key === 'updatedAt' || (key === 'status' && fieldPath === '')) && hasIncoming) {
-        merged[key] = incoming[key];
-        continue;
-      }
-      if (hasBase && !hasIncoming) {
-        if (!hasCurrent || equal(current[key], base[key])) delete merged[key];
-        else conflicts.push(p);
-      } else if (!hasBase && hasIncoming) {
-        if (!hasCurrent) merged[key] = incoming[key];
-        else if (!equal(current[key], incoming[key])) conflicts.push(p);
-      } else if (hasBase && hasIncoming) {
-        if (!hasCurrent) {
-          if (!equal(incoming[key], base[key])) conflicts.push(p);
-        } else {
-          merged[key] = mergeConcurrentValue(base[key], incoming[key], current[key], p, conflicts);
-        }
-      }
-    }
-    return merged;
-  }
-
-  const keyedArray = (value: any) =>
-    Array.isArray(value) && value.every((entry) => entry && typeof entry === 'object' && typeof entry.id === 'string');
-  if (keyedArray(base) && keyedArray(incoming) && keyedArray(current)) {
-    const baseMap = new Map<string, any>(base.map((entry: any) => [entry.id, entry]));
-    const incomingMap = new Map<string, any>(incoming.map((entry: any) => [entry.id, entry]));
-    const currentMap = new Map<string, any>(current.map((entry: any) => [entry.id, entry]));
-    const mergedMap = new Map(currentMap);
-    for (const id of new Set([...baseMap.keys(), ...incomingMap.keys(), ...currentMap.keys()])) {
-      const b: any = baseMap.get(id);
-      const n: any = incomingMap.get(id);
-      const cur: any = currentMap.get(id);
-      const p = `${fieldPath}[${id}]`;
-      if (b && !n) {
-        if (!cur || equal(cur, b)) mergedMap.delete(id);
-        else conflicts.push(p);
-      } else if (!b && n) {
-        if (!cur) mergedMap.set(id, n);
-        else if (!equal(cur, n)) conflicts.push(p);
-      } else if (b && n && cur) {
-        mergedMap.set(id, mergeConcurrentValue(b, n, cur, p, conflicts));
-      } else if (b && n && !cur && !equal(b, n)) {
-        conflicts.push(p);
-      }
-    }
-    return Array.from(mergedMap.values());
-  }
-
-  conflicts.push(fieldPath || '(rekord)');
-  return current;
-}
-
-/**
- * Rejestruje dotychczasowe moduły biznesowe 2.0/2.1 w trybie współistnienia przejściowego
- * (do czasu migracji poszczególnych modułów w Etapach 2–5).
- * Dane przechowuje wyłącznie wewnątrz zewnętrznego ENCO_FLOW_DATA_ROOT/legacy_2x oraz files/orders,
- * nigdy nie modyfikując katalogów roboczych w repozytorium.
- */
 export function registerLegacyBusinessRoutes(
   app: Express,
   deps: {
@@ -194,7 +121,6 @@ export function registerLegacyBusinessRoutes(
     fs.mkdirSync(legacyDir, { recursive: true });
     return {
       legacyDir,
-      doorsFile: path.join(legacyDir, 'door_orders.json'),
       obudowaVariantsFile: path.join(legacyDir, 'obudowa_variants.json'),
       snCatalogFile: path.join(legacyDir, 'sn_catalog.json'),
       doorCatalogFile: path.join(legacyDir, 'door_catalog.json'),
@@ -419,14 +345,15 @@ export function registerLegacyBusinessRoutes(
     }
   });
 
-  // Door orders
-  app.get('/api/door-orders', deps.requireApiAuth, (_req, res) => {
+  // Door orders — PostgreSQL source of truth with field-level conflict detection.
+  app.get('/api/door-orders', deps.requireApiAuth, async (_req, res) => {
     try {
-      const { doorsFile } = resolveLegacyPaths();
-      const doorOrders = readOrSeedJson<any[]>(doorsFile, INITIAL_DOOR_ORDERS);
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+      const doorOrders = await listDoorOrders(db);
       return res.json({ success: true, doorOrders, timestamp: Date.now() });
     } catch (err) {
-      console.error('Error reading door orders file:', err);
+      console.error('Error reading door orders:', err);
       return res.status(500).json({ success: false, error: 'Błąd odczytu zamówień drzwi z serwera' });
     }
   });
@@ -437,58 +364,26 @@ export function registerLegacyBusinessRoutes(
       if (!Array.isArray(doorOrders)) {
         return res.status(400).json({ success: false, error: 'Nieprawidłowy format zamówień drzwi' });
       }
-      const { doorsFile } = resolveLegacyPaths();
-      const serverDoorOrders = readOrSeedJson<any[]>(doorsFile, INITIAL_DOOR_ORDERS);
-      const bases = new Map<string, any>(
-        (Array.isArray(baseDoorOrders) ? baseDoorOrders : [])
-          .filter((entry: any) => entry && typeof entry.id === 'string')
-          .map((entry: any) => [String(entry.id), entry]),
-      );
-      const mergedIncoming: any[] = [];
-      for (const incoming of doorOrders) {
-        if (!incoming || typeof incoming.id !== 'string') {
-          return res.status(400).json({ success: false, error: 'Każde zamówienie drzwi musi mieć identyfikator.' });
-        }
-        const existing = serverDoorOrders.find((entry: any) => String(entry.id) === String(incoming.id));
-        if (!existing) {
-          mergedIncoming.push(incoming);
-          continue;
-        }
-        const base = bases.get(String(incoming.id));
-        if (base) {
-          const conflicts: string[] = [];
-          const candidate = mergeConcurrentValue(base, incoming, existing, 'doorOrder', conflicts);
-          if (conflicts.length) {
-            return res.status(409).json({
-              success: false,
-              conflict: true,
-              error: 'Inny użytkownik zmienił te same pola w zamówieniu drzwi. Odśwież rekord i przenieś swoje zmiany ponownie.',
-              orderId: incoming.id,
-              fields: conflicts,
-            });
-          }
-          candidate.updatedAt = new Date().toISOString();
-          mergedIncoming.push(candidate);
-        } else {
-          mergedIncoming.push(incoming);
-        }
-      }
-      const deleted = new Set(merge === true && Array.isArray(deletedIds) ? deletedIds.map((id: any) => String(id)) : []);
-      const doorOrdersToSave = serverDoorOrders.filter((ord: any) => !deleted.has(String(ord.id)));
-      mergedIncoming.forEach((incoming: any) => {
-        const index = doorOrdersToSave.findIndex((existing: any) => String(existing.id) === String(incoming.id));
-        if (index >= 0) doorOrdersToSave[index] = incoming;
-        else doorOrdersToSave.push(incoming);
-      });
 
-      writeJsonAtomically(doorsFile, doorOrdersToSave);
-      await auditLegacyMutation(req, 'DOOR_ORDERS_SAVED', 'door_order', mergedIncoming[0]?.id ?? null, {
-        upsertedCount: mergedIncoming.length,
-        deletedCount: deleted.size,
-      });
-      return res.json({ success: true, count: doorOrdersToSave.length, doorOrders: doorOrdersToSave, timestamp: Date.now() });
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+      const saved = await saveDoorOrders(
+        db,
+        {
+          doorOrders,
+          merge: merge === true,
+          deletedIds: Array.isArray(deletedIds) ? deletedIds.map((id: unknown) => String(id)) : [],
+          baseDoorOrders: Array.isArray(baseDoorOrders) ? baseDoorOrders : [],
+        },
+        req.authUser as AuthUser,
+        getClientIp(req),
+      );
+      return res.json({ success: true, count: saved.length, doorOrders: saved, timestamp: Date.now() });
     } catch (err) {
-      console.error('Error writing door orders file:', err);
+      if (err instanceof DoorOrderServiceError) {
+        return res.status(err.statusCode).json({ success: false, error: err.message, ...err.payload });
+      }
+      console.error('Error saving door orders:', err);
       return res.status(500).json({ success: false, error: 'Błąd zapisu zamówień drzwi na serwerze' });
     }
   });
@@ -997,10 +892,11 @@ export function registerLegacyBusinessRoutes(
 
   app.post('/api/reset-data', deps.requireApiAuth, deps.requireCapability('canResetDemo'), async (req: AuthenticatedRequest, res) => {
     try {
-      const { doorsFile } = resolveLegacyPaths();
-      writeJsonAtomically(doorsFile, INITIAL_DOOR_ORDERS);
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+      const doorOrders = await resetDoorOrdersToDefaults(db, req.authUser as AuthUser, getClientIp(req));
       await auditLegacyMutation(req, 'DEMO_DATA_RESET', 'system', 'legacy_2x');
-      return res.json({ success: true, orders: [], doorOrders: INITIAL_DOOR_ORDERS });
+      return res.json({ success: true, orders: [], doorOrders });
     } catch (err) {
       console.error('Error resetting demo data:', err);
       return res.status(500).json({ success: false, error: 'Błąd resetowania danych' });
