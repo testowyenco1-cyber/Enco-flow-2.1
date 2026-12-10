@@ -365,6 +365,7 @@ export function registerFileRoutes(
 
       let tempFilePath: string | null = null;
       let targetFilePath: string | null = null;
+      let targetFileCreated = false;
       let attachmentPersisted = false;
 
       try {
@@ -455,6 +456,7 @@ export function registerFileRoutes(
         const attachmentId = `att_${randomBytes(16).toString('hex')}`;
 
         fs.renameSync(tempFilePath, targetFilePath);
+        targetFileCreated = true;
         tempFilePath = null;
 
         try {
@@ -532,7 +534,7 @@ export function registerFileRoutes(
         return res.status(statusCode).json({ success: false, error: message });
       } finally {
         if (tempFilePath) fs.rmSync(tempFilePath, { force: true });
-        if (targetFilePath && !attachmentPersisted && fs.existsSync(targetFilePath)) {
+        if (targetFileCreated && targetFilePath && !attachmentPersisted && fs.existsSync(targetFilePath)) {
           fs.rmSync(targetFilePath, { force: true });
         }
       }
