@@ -6,6 +6,7 @@ import {
   DoorOrder,
   checkDoorOrderOverdue,
   formatDatePL,
+  getLocalDateISO,
   fetchCustomObudowaVariantsFromServer,
   setCustomObudowaVariants,
 } from './types/enco';
@@ -707,8 +708,9 @@ function AppWorkspace({ authUser, onLogout, onRefreshAuthUser }: AppWorkspacePro
       showToast(`Profil „${currentProfile.name}” nie posiada uprawnień do potwierdzania dostaw`, 'warning');
       return;
     }
-    const today = '2026-10-09';
-    const nowIso = new Date().toISOString();
+    const now = new Date();
+    const today = getLocalDateISO(now);
+    const nowIso = now.toISOString();
     const updatedHistory = doorOrder.history ? [...doorOrder.history] : [];
     updatedHistory.unshift({
       id: `h_${Date.now()}_conf`,
@@ -716,7 +718,7 @@ function AppWorkspace({ authUser, onLogout, onRefreshAuthUser }: AppWorkspacePro
       field: 'terminDostawy',
       fieldName: 'Termin dostawy',
       oldValue: doorOrder.terminDostawy ? formatDatePL(doorOrder.terminDostawy) : 'Nieustalony',
-      newValue: '09.10.2026',
+      newValue: formatDatePL(today),
       note: `Potwierdzenie przyjęcia dostawy przez profil ${currentProfile.name}`,
     });
 
