@@ -787,6 +787,14 @@ export function formatPLN(amount?: number | null): string {
   }).format(amount);
 }
 
+export function getLocalDateISO(date: Date = new Date()): string {
+  return [
+    date.getFullYear(),
+    String(date.getMonth() + 1).padStart(2, '0'),
+    String(date.getDate()).padStart(2, '0'),
+  ].join('-');
+}
+
 export function formatDatePL(dateStr?: string): string {
   if (!dateStr || !dateStr.trim()) return 'Nieustalony';
   const parts = dateStr.split('-');
