@@ -766,6 +766,7 @@ function AppWorkspace({ authUser, onLogout, onRefreshAuthUser }: AppWorkspacePro
         onLogout={onLogout}
         onOpenUserAdmin={() => setIsUserManagementOpen(true)}
         onOpenSystemAdmin={() => setIsSystemAdminOpen(true)}
+        onOpenOrder={handleSelectOrder}
       />
 
       {/* Main Viewport */}
