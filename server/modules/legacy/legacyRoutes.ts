@@ -16,6 +16,7 @@ import { getClientIp, type AuthenticatedRequest } from '../auth/authMiddleware.t
 import { createTask, deleteTask, listTasks, updateTaskStatus } from '../tasks/taskService.ts';
 import { listSnSwitchgear, saveSnSwitchgear, SnSwitchgearServiceError } from '../snSwitchgear/snSwitchgearService.ts';
 import { listDoorOrders, saveDoorOrders, resetDoorOrdersToDefaults, DoorOrderServiceError } from '../doorOrders/doorOrderService.ts';
+import { loadConfiguration, saveConfiguration } from '../configuration/configurationService.ts';
 import type { DataRootPaths } from '../../storage/dataRoot.ts';
 
 const INITIAL_SN_CATALOG = {
@@ -388,11 +389,14 @@ export function registerLegacyBusinessRoutes(
     }
   });
 
-  // Door catalog
-  app.get('/api/door-catalog', deps.requireApiAuth, (_req, res) => {
+  // Door catalog — PostgreSQL configuration store.
+  app.get('/api/door-catalog', deps.requireApiAuth, async (_req, res) => {
     try {
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { doorCatalogFile } = resolveLegacyPaths();
-      const variants = readOrSeedJson<any[]>(doorCatalogFile, INITIAL_DOOR_CATALOG);
+      const loaded = await loadConfiguration(db, 'catalog.door', doorCatalogFile, INITIAL_DOOR_CATALOG);
+      const variants = Array.isArray(loaded.value) ? loaded.value : INITIAL_DOOR_CATALOG;
       return res.json({ success: true, variants, timestamp: Date.now() });
     } catch (err) {
       console.error('Error reading door hardware catalogue:', err);
@@ -420,21 +424,25 @@ export function registerLegacyBusinessRoutes(
         if (ids.has(item.id)) return res.status(400).json({ success: false, error: 'Każda kombinacja musi mieć unikalny identyfikator' });
         ids.add(item.id);
       }
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { doorCatalogFile } = resolveLegacyPaths();
-      writeJsonAtomically(doorCatalogFile, variants);
-      await auditLegacyMutation(req, 'DOOR_CATALOG_SAVED', 'door_catalog', null, { count: variants.length });
-      return res.json({ success: true, variants, timestamp: Date.now() });
+      const saved = await saveConfiguration(db, 'catalog.door', variants, req.authUser as AuthUser, getClientIp(req), 'DOOR_CATALOG_SAVED');
+      return res.json({ success: true, variants: saved, timestamp: Date.now() });
     } catch (err) {
       console.error('Error saving door hardware catalogue:', err);
       return res.status(500).json({ success: false, error: 'Błąd zapisu katalogu ślusarki' });
     }
   });
 
-  // SN catalog
-  app.get('/api/sn-catalog', deps.requireApiAuth, (_req, res) => {
+  // SN catalogue — PostgreSQL configuration store.
+  app.get('/api/sn-catalog', deps.requireApiAuth, async (_req, res) => {
     try {
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { snCatalogFile } = resolveLegacyPaths();
-      const parsed = readOrSeedJson<any>(snCatalogFile, INITIAL_SN_CATALOG);
+      const loaded = await loadConfiguration(db, 'catalog.sn', snCatalogFile, INITIAL_SN_CATALOG);
+      const parsed = loaded.value as any;
       const producers = Array.isArray(parsed?.producers)
         ? parsed.producers.filter((v: unknown) => typeof v === 'string')
         : INITIAL_SN_CATALOG.producers;
@@ -454,6 +462,8 @@ export function registerLegacyBusinessRoutes(
       const action = typeof req.body?.action === 'string' ? req.body.action : 'add';
       const producer = typeof req.body?.producer === 'string' ? req.body.producer.trim() : '';
       const model = typeof req.body?.model === 'string' ? req.body.model.trim() : '';
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { snCatalogFile } = resolveLegacyPaths();
 
       if (action === 'replaceCatalog') {
@@ -495,15 +505,15 @@ export function registerLegacyBusinessRoutes(
           producers: [...producers].sort((a: string, b: string) => a.localeCompare(b, 'pl', { sensitivity: 'base' })),
           modelsByProducer,
         };
-        writeJsonAtomically(snCatalogFile, catalog);
-        await auditLegacyMutation(req, 'SN_CATALOG_REPLACED', 'sn_catalog', null);
+        await saveConfiguration(db, 'catalog.sn', catalog, req.authUser as AuthUser, getClientIp(req), 'SN_CATALOG_REPLACED');
         return res.json({ success: true, ...catalog, timestamp: Date.now() });
       }
 
       if (!producer || producer.length > 120 || (model && model.length > 120)) {
         return res.status(400).json({ success: false, error: 'Podaj poprawną nazwę producenta i opcjonalnie modelu (maks. 120 znaków).' });
       }
-      const parsed = readOrSeedJson<any>(snCatalogFile, INITIAL_SN_CATALOG);
+      const loaded = await loadConfiguration(db, 'catalog.sn', snCatalogFile, INITIAL_SN_CATALOG);
+      const parsed = loaded.value as any;
       const catalog = {
         producers: Array.isArray(parsed?.producers)
           ? (parsed.producers.filter((v: unknown) => typeof v === 'string') as string[])
@@ -544,8 +554,7 @@ export function registerLegacyBusinessRoutes(
           ? Array.from(new Set(catalog.modelsByProducer[key].filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim())))
           : [];
       }
-      writeJsonAtomically(snCatalogFile, catalog);
-      await auditLegacyMutation(req, 'SN_CATALOG_UPDATED', 'sn_catalog', null, { action, producer, model });
+      await saveConfiguration(db, 'catalog.sn', catalog, req.authUser as AuthUser, getClientIp(req), 'SN_CATALOG_UPDATED');
       return res.json({ success: true, ...catalog, timestamp: Date.now() });
     } catch (err) {
       console.error('Error saving SN catalogue:', err);
@@ -553,11 +562,14 @@ export function registerLegacyBusinessRoutes(
     }
   });
 
-  // Order form dictionaries
-  app.get('/api/order-form-dictionaries', deps.requireApiAuth, (_req, res) => {
+  // Order form dictionaries — PostgreSQL configuration store.
+  app.get('/api/order-form-dictionaries', deps.requireApiAuth, async (_req, res) => {
     try {
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { orderFormDictionariesFile } = resolveLegacyPaths();
-      const parsed = readOrSeedJson<Record<string, string[]>>(orderFormDictionariesFile, {});
+      const loaded = await loadConfiguration<Record<string, string[]>>(db, 'forms.order.dictionaries', orderFormDictionariesFile, {});
+      const parsed = loaded.value;
       const dictionaries =
         parsed && typeof parsed === 'object' && !Array.isArray(parsed)
           ? { ...ORDER_FORM_DICTIONARY_DEFAULTS, ...parsed }
@@ -569,7 +581,7 @@ export function registerLegacyBusinessRoutes(
     }
   });
 
-  app.post('/api/order-form-dictionaries', deps.requireApiAuth, deps.requireItemPermission('OBUDOWA'), (req, res) => {
+  app.post('/api/order-form-dictionaries', deps.requireApiAuth, deps.requireItemPermission('OBUDOWA'), async (req: AuthenticatedRequest, res) => {
     try {
       const categoryKey = typeof req.body?.categoryKey === 'string' ? req.body.categoryKey : '';
       const values = req.body?.values;
@@ -580,15 +592,17 @@ export function registerLegacyBusinessRoutes(
       ) {
         return res.status(400).json({ success: false, error: 'Nieprawidłowe dane słownika formularza' });
       }
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { orderFormDictionariesFile } = resolveLegacyPaths();
-      const parsed = readOrSeedJson<Record<string, string[]>>(orderFormDictionariesFile, {});
-      const current = { ...ORDER_FORM_DICTIONARY_DEFAULTS, ...(parsed && typeof parsed === 'object' ? parsed : {}) };
+      const loaded = await loadConfiguration<Record<string, string[]>>(db, 'forms.order.dictionaries', orderFormDictionariesFile, {});
+      const current = { ...ORDER_FORM_DICTIONARY_DEFAULTS, ...(loaded.value && typeof loaded.value === 'object' ? loaded.value : {}) };
       const cleaned = values.map((v: string) => v.trim()).filter(Boolean);
       if (new Set(cleaned).size !== cleaned.length) {
         return res.status(400).json({ success: false, error: 'Wartości w słowniku nie mogą się powtarzać.' });
       }
       current[categoryKey] = cleaned;
-      writeJsonAtomically(orderFormDictionariesFile, current);
+      await saveConfiguration(db, 'forms.order.dictionaries', current, req.authUser as AuthUser, getClientIp(req), 'ORDER_FORM_DICTIONARY_UPDATED');
       return res.json({ success: true, values: current[categoryKey], timestamp: Date.now() });
     } catch (err) {
       console.error('Error saving order form dictionaries:', err);
@@ -612,8 +626,7 @@ export function registerLegacyBusinessRoutes(
     }
     return { additions: [] as string[], removed: [] as string[] };
   };
-  const readDocDicts = (filePath: string) => {
-    const stored = readOrSeedJson<Record<string, unknown>>(filePath, {});
+  const buildDocDicts = (stored: Record<string, unknown>) => {
     const result: Record<string, string[]> = {};
     for (const [key, defaults] of Object.entries(DOCUMENT_FORM_DICTIONARY_DEFAULTS)) {
       const state = readStoredDictState(stored, key);
@@ -628,20 +641,27 @@ export function registerLegacyBusinessRoutes(
         result[key].push(value);
       }
     }
-    return { stored, result };
+    return result;
+  };
+  const loadDocDicts = async (db: SqlExecutor, filePath: string) => {
+    const loaded = await loadConfiguration<Record<string, unknown>>(db, 'forms.document.dictionaries', filePath, {});
+    return { stored: loaded.value, result: buildDocDicts(loaded.value) };
   };
 
-  app.get('/api/document-form-dictionaries', deps.requireApiAuth, (_req, res) => {
+  app.get('/api/document-form-dictionaries', deps.requireApiAuth, async (_req, res) => {
     try {
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { documentFormDictionariesFile } = resolveLegacyPaths();
-      return res.json({ success: true, dictionaries: readDocDicts(documentFormDictionariesFile).result, timestamp: Date.now() });
+      const loaded = await loadDocDicts(db, documentFormDictionariesFile);
+      return res.json({ success: true, dictionaries: loaded.result, timestamp: Date.now() });
     } catch (err) {
       console.error('Error reading document-form dictionaries:', err);
       return res.status(500).json({ success: false, error: 'Błąd odczytu słowników kreatora dokumentów.' });
     }
   });
 
-  app.post('/api/document-form-dictionaries/:dictionaryKey', deps.requireApiAuth, deps.requireItemPermission('OBUDOWA'), (req, res) => {
+  app.post('/api/document-form-dictionaries/:dictionaryKey', deps.requireApiAuth, deps.requireItemPermission('OBUDOWA'), async (req: AuthenticatedRequest, res) => {
     try {
       const dictionaryKey = String(req.params?.dictionaryKey || '');
       const defaults = DOCUMENT_FORM_DICTIONARY_DEFAULTS[dictionaryKey];
@@ -650,8 +670,10 @@ export function registerLegacyBusinessRoutes(
       if (!value || value.length > 500 || /[\u000A\u000D\u0009]/.test(value)) {
         return res.status(400).json({ success: false, error: 'Nazwa pozycji musi mieć od 1 do 500 znaków.' });
       }
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { documentFormDictionariesFile } = resolveLegacyPaths();
-      const { stored, result } = readDocDicts(documentFormDictionariesFile);
+      const { stored, result } = await loadDocDicts(db, documentFormDictionariesFile);
       const state = readStoredDictState(stored, dictionaryKey);
       const normalized = normalizeDictionaryEntry(value);
       const current = result[dictionaryKey] || defaults;
@@ -663,15 +685,15 @@ export function registerLegacyBusinessRoutes(
       state.additions = state.additions.filter((e) => normalizeDictionaryEntry(e) !== normalized);
       if (!builtIn) state.additions.push(value);
       stored[dictionaryKey] = state;
-      writeJsonAtomically(documentFormDictionariesFile, stored);
-      return res.json({ success: true, dictionaries: readDocDicts(documentFormDictionariesFile).result, timestamp: Date.now() });
+      await saveConfiguration(db, 'forms.document.dictionaries', stored, req.authUser as AuthUser, getClientIp(req), 'DOCUMENT_FORM_DICTIONARY_UPDATED');
+      return res.json({ success: true, dictionaries: buildDocDicts(stored), timestamp: Date.now() });
     } catch (err) {
       console.error('Error saving document-form dictionary:', err);
       return res.status(500).json({ success: false, error: 'Błąd zapisu słownika kreatora dokumentów.' });
     }
   });
 
-  app.delete('/api/document-form-dictionaries/:dictionaryKey', deps.requireApiAuth, deps.requireItemPermission('OBUDOWA'), (req, res) => {
+  app.delete('/api/document-form-dictionaries/:dictionaryKey', deps.requireApiAuth, deps.requireItemPermission('OBUDOWA'), async (req: AuthenticatedRequest, res) => {
     try {
       const dictionaryKey = String(req.params?.dictionaryKey || '');
       const defaults = DOCUMENT_FORM_DICTIONARY_DEFAULTS[dictionaryKey];
@@ -680,8 +702,10 @@ export function registerLegacyBusinessRoutes(
       if (!value || value.length > 500 || /[\u000A\u000D\u0009]/.test(value)) {
         return res.status(400).json({ success: false, error: 'Nieprawidłowa nazwa pozycji do usunięcia (maksymalnie 500 znaków).' });
       }
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { documentFormDictionariesFile } = resolveLegacyPaths();
-      const { stored, result } = readDocDicts(documentFormDictionariesFile);
+      const { stored, result } = await loadDocDicts(db, documentFormDictionariesFile);
       const current = result[dictionaryKey] || defaults;
       const existing = current.find((e) => normalizeDictionaryEntry(e) === normalizeDictionaryEntry(value));
       if (!existing) return res.status(404).json({ success: false, error: 'Nie znaleziono tej pozycji w wybranym słowniku.' });
@@ -692,23 +716,26 @@ export function registerLegacyBusinessRoutes(
       state.removed = state.removed.filter((e) => normalizeDictionaryEntry(e) !== normalized);
       if (builtIn) state.removed.push(existing);
       stored[dictionaryKey] = state;
-      writeJsonAtomically(documentFormDictionariesFile, stored);
-      return res.json({ success: true, dictionaries: readDocDicts(documentFormDictionariesFile).result, timestamp: Date.now() });
+      await saveConfiguration(db, 'forms.document.dictionaries', stored, req.authUser as AuthUser, getClientIp(req), 'DOCUMENT_FORM_DICTIONARY_UPDATED');
+      return res.json({ success: true, dictionaries: buildDocDicts(stored), timestamp: Date.now() });
     } catch (err) {
       console.error('Error removing document-form dictionary entry:', err);
       return res.status(500).json({ success: false, error: 'Błąd usuwania pozycji ze słownika kreatora dokumentów.' });
     }
   });
 
-  // Document form templates
-  app.get('/api/document-form-templates/:templateKey', deps.requireApiAuth, (req, res) => {
+  // Document form templates — versioned payload kept in PostgreSQL.
+  app.get('/api/document-form-templates/:templateKey', deps.requireApiAuth, async (req, res) => {
     try {
       const templateKey = String(req.params?.templateKey || '');
       if (!ALLOWED_DOCUMENT_TEMPLATE_KEYS.has(templateKey)) {
         return res.status(404).json({ success: false, error: 'Nieznany typ wzorca dokumentu.' });
       }
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { documentFormTemplatesFile } = resolveLegacyPaths();
-      const store = readOrSeedJson<Record<string, any>>(documentFormTemplatesFile, {});
+      const loaded = await loadConfiguration<Record<string, any>>(db, 'documents.templates', documentFormTemplatesFile, {});
+      const store = loaded.value;
       const record = store[templateKey] && typeof store[templateKey] === 'object' ? store[templateKey] : null;
       const template = record?.active && typeof record.active === 'object' ? record.active : null;
       const versionEntries = [
@@ -767,8 +794,11 @@ export function registerLegacyBusinessRoutes(
       if (/<\s*(script|iframe|object|embed|svg|form)\b|\son[a-z]+\s*=|javascript\s*:/i.test(incoming.contentHtml)) {
         return res.status(400).json({ success: false, error: 'Treść wzorca zawiera niedozwolony kod. Usuń skrypty i atrybuty zdarzeń.' });
       }
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { documentFormTemplatesFile } = resolveLegacyPaths();
-      const store = readOrSeedJson<Record<string, any>>(documentFormTemplatesFile, {});
+      const loaded = await loadConfiguration<Record<string, any>>(db, 'documents.templates', documentFormTemplatesFile, {});
+      const store = loaded.value;
       const current = store[templateKey] && typeof store[templateKey] === 'object' ? store[templateKey] : { active: null, history: [] };
       const actor = req.authUser as AuthUser;
       const now = new Date().toISOString();
@@ -790,8 +820,7 @@ export function registerLegacyBusinessRoutes(
       }
       const history = historyCandidates.slice(0, 29);
       store[templateKey] = { active: published, history };
-      writeJsonAtomically(documentFormTemplatesFile, store);
-      await auditLegacyMutation(req, 'DOCUMENT_TEMPLATE_PUBLISHED', 'document_template', templateKey, { version: nextVersion });
+      await saveConfiguration(db, 'documents.templates', store, actor, getClientIp(req), 'DOCUMENT_TEMPLATE_PUBLISHED');
       return res.json({
         success: true,
         template: published,
