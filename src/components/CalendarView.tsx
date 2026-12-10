@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CalendarCheck, CalendarClock, CalendarDays, ChevronLeft, ChevronRight, ExternalLink, Plus, Search, SlidersHorizontal, X } from 'lucide-react';
 import { ITEM_DEFINITIONS, Order, OrderItem, formatDatePL } from '../types/enco';
 
@@ -59,10 +59,40 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const [search, setSearch] = useState('');
   const [stationType, setStationType] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
-  const [dailyLimit, setDailyLimit] = useState(() => {
-    const saved = Number(localStorage.getItem('enco_calendar_daily_limit') || 3);
-    return Number.isFinite(saved) && saved >= 1 ? Math.min(99, Math.floor(saved)) : 3;
-  });
+  const [dailyLimit, setDailyLimit] = useState(3);
+  const [savedDailyLimit, setSavedDailyLimit] = useState(3);
+  const [limitLoading, setLimitLoading] = useState(true);
+  const [limitSaving, setLimitSaving] = useState(false);
+  const [limitError, setLimitError] = useState('');
+  const [limitNotice, setLimitNotice] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    const loadCalendarSettings = async () => {
+      try {
+        const response = await fetch('/api/calendar/settings', { credentials: 'same-origin' });
+        const payload = await response.json().catch(() => null);
+        if (!response.ok || !payload?.success || !Number.isInteger(payload.dailyStationLimit)) {
+          throw new Error(payload?.error || 'Nie udało się pobrać wspólnego limitu kalendarza.');
+        }
+        if (active) {
+          const value = Math.max(1, Math.min(99, payload.dailyStationLimit));
+          setDailyLimit(value);
+          setSavedDailyLimit(value);
+          setLimitError('');
+        }
+      } catch (error) {
+        if (active) {
+          setLimitError(error instanceof Error ? error.message : 'Nie udało się pobrać limitu kalendarza.');
+        }
+      } finally {
+        if (active) setLimitLoading(false);
+      }
+    };
+
+    void loadCalendarSettings();
+    return () => { active = false; };
+  }, []);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedOrderId, setSelectedOrderId] = useState('');
   const [orderQuery, setOrderQuery] = useState('');
@@ -110,7 +140,38 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const changeLimit = (value: number) => {
     const safeValue = Number.isFinite(value) ? Math.max(1, Math.min(99, Math.floor(value))) : 1;
     setDailyLimit(safeValue);
-    localStorage.setItem('enco_calendar_daily_limit', String(safeValue));
+    setLimitError('');
+    setLimitNotice('');
+  };
+
+  const saveDailyLimit = async () => {
+    if (!canEditDates || limitLoading || limitSaving) return;
+    if (dailyLimit === savedDailyLimit) return;
+
+    setLimitSaving(true);
+    setLimitError('');
+    setLimitNotice('');
+    try {
+      const response = await fetch('/api/calendar/settings/daily-limit', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ dailyStationLimit: dailyLimit }),
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok || !payload?.success || !Number.isInteger(payload.dailyStationLimit)) {
+        throw new Error(payload?.error || 'Nie udało się zapisać limitu kalendarza.');
+      }
+
+      const confirmedValue = Math.max(1, Math.min(99, payload.dailyStationLimit));
+      setDailyLimit(confirmedValue);
+      setSavedDailyLimit(confirmedValue);
+      setLimitNotice('Wspólny limit został zapisany.');
+    } catch (error) {
+      setLimitError(error instanceof Error ? error.message : 'Nie udało się zapisać limitu kalendarza.');
+    } finally {
+      setLimitSaving(false);
+    }
   };
 
   const shiftMonth = (delta: number) =>
@@ -301,8 +362,34 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           <div className="rounded-xl bg-white p-3 shadow-sm">
             <label className="block">
               <span className="mb-1.5 block text-xs font-semibold text-slate-700">Limit stacji / dzień</span>
-              <input aria-label="Limit stacji na dzień" type="number" min={1} max={99} value={dailyLimit} onChange={(event) => changeLimit(Number(event.target.value))} className="w-full rounded-lg bg-slate-50 px-3 py-2 text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500" />
+              <input
+                aria-label="Limit stacji na dzień"
+                type="number"
+                min={1}
+                max={99}
+                value={dailyLimit}
+                disabled={!canEditDates || limitLoading || limitSaving}
+                onChange={(event) => changeLimit(Number(event.target.value))}
+                className="w-full rounded-lg bg-slate-50 px-3 py-2 text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-70"
+              />
             </label>
+            {canEditDates && (
+              <button
+                type="button"
+                onClick={saveDailyLimit}
+                disabled={limitLoading || limitSaving || dailyLimit === savedDailyLimit}
+                className="mt-2 w-full rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {limitSaving ? 'Zapisywanie…' : 'Zapisz wspólny limit'}
+              </button>
+            )}
+            {!canEditDates && <p className="mt-2 text-[11px] text-slate-500">Wspólny limit jest tylko do odczytu.</p>}
+            {limitLoading && <p className="mt-2 text-[11px] text-slate-500">Pobieranie ustawień z serwera…</p>}
+            {limitError && <p role="alert" className="mt-2 text-[11px] font-medium text-rose-700">{limitError}</p>}
+            {limitNotice && <p role="status" className="mt-2 text-[11px] font-medium text-emerald-700">{limitNotice}</p>}
+            {!limitLoading && !limitError && dailyLimit !== savedDailyLimit && canEditDates && (
+              <p className="mt-2 text-[11px] text-amber-700">Zmiana nie została jeszcze zapisana.</p>
+            )}
           </div>
 
           <div className="space-y-3 rounded-xl bg-white p-3 shadow-sm">
