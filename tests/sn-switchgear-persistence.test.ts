@@ -38,7 +38,7 @@ test('Legacy SN switchgear inventory imports once into PostgreSQL and preserves 
       lokalizacja: 'PYSKOWICE',
     },
     {
-      id: 'legacy_sn_invalid',
+      id: '',
       type: 'XIRIA',
       category: 'TO_DELIVER',
       rodzaj: 'Brak identyfikatora celowo',
