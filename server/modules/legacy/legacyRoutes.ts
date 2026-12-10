@@ -298,7 +298,7 @@ export function registerLegacyBusinessRoutes(
       if (!description || description.length > 500) {
         return res.status(400).json({ success: false, error: 'Opis zadania jest wymagany (maksymalnie 500 znaków).' });
       }
-      const parsedDueDate = /^\\d{4}-\\d{2}-\\d{2}$/.test(dueDate) ? new Date(`${dueDate}T00:00:00Z`) : null;
+      const parsedDueDate = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(dueDate) ? new Date(`${dueDate}T00:00:00Z`) : null;
       if (!parsedDueDate || Number.isNaN(parsedDueDate.getTime()) || parsedDueDate.toISOString().slice(0, 10) !== dueDate) {
         return res.status(400).json({ success: false, error: 'Wybierz prawidłowy termin wykonania.' });
       }
