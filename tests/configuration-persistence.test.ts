@@ -33,7 +33,7 @@ test('Configuration registry imports legacy JSON once, persists PostgreSQL value
   assert.deepEqual(second, { value: legacyValue, source: 'database', imported: false });
 
   const actor = {
-    id: 'usr_config_test',
+    id: null,
     username: 'config.admin',
     displayName: 'Administrator konfiguracji',
   } as any;
