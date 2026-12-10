@@ -52,7 +52,7 @@ async function parseMultipartUpload(
   tempUploadsDir: string,
 ): Promise<ParsedMultipartUpload> {
   const contentType = String(req.headers['content-type'] || '');
-  if (!/^multipart\\/form-data\\s*;/i.test(contentType)) {
+  if (!contentType.toLowerCase().startsWith('multipart/form-data;')) {
     throw new MultipartUploadError('Prześlij plik jako formularz multipart/form-data.', 415);
   }
 
