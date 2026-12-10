@@ -360,6 +360,60 @@ test('Multi-station ZL CRUD, READY HTTP 400 validation, tasks PG lookup, files o
   const createdBody = (await createOrdRes.json()) as { order: any };
   assert.equal(createdBody.order.stations.length, 1);
 
+  // 1a. SN warehouse reads and writes the shared PostgreSQL inventory.
+  const initialSnRes = await fetch(`${srv.baseUrl}/api/sn-switchgear`, {
+    headers: { Cookie: adminCookie },
+  });
+  assert.equal(initialSnRes.status, 200);
+  const initialSnBody = (await initialSnRes.json()) as { records: any[] };
+  assert.equal(initialSnBody.records.length, 7, 'Fresh installation should load the established SN seed records');
+
+  const newSnRecord = {
+    id: 'sn_api_001',
+    type: 'SIEMENS',
+    category: 'TO_DELIVER',
+    rodzaj: '8DJH blue GIS RRR',
+    ilosc: 2,
+    terminDostawy: '2026-12-24',
+    dostarczono: false,
+    nrZamowienia: 'ZD/900/2026',
+    projekt: 'ZL 202/2026 — Farma Wiatrowa Poznań',
+    linkedOrderId: 'ord_multi_1',
+    lokalizacja: 'PYSKOWICE',
+  };
+  const saveSnRes = await fetch(`${srv.baseUrl}/api/sn-switchgear`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({ records: [newSnRecord], deletedIds: ['sn_rm_001'] }),
+  });
+  assert.equal(saveSnRes.status, 200);
+  const saveSnBody = (await saveSnRes.json()) as { records: any[] };
+  assert.equal(saveSnBody.records.length, 7);
+  assert.ok(saveSnBody.records.some((record) => record.id === 'sn_api_001'));
+  assert.ok(!saveSnBody.records.some((record) => record.id === 'sn_rm_001'));
+
+  const updatedSnRecord = {
+    ...newSnRecord,
+    category: 'DELIVERED',
+    terminDostawy: '2026-12-11',
+    dostarczono: true,
+  };
+  const updateSnRes = await fetch(`${srv.baseUrl}/api/sn-switchgear`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({ records: [updatedSnRecord], deletedIds: [] }),
+  });
+  assert.equal(updateSnRes.status, 200);
+  const finalSnRes = await fetch(`${srv.baseUrl}/api/sn-switchgear`, {
+    headers: { Cookie: adminCookie },
+  });
+  assert.equal(finalSnRes.status, 200);
+  const finalSnBody = (await finalSnRes.json()) as { records: any[] };
+  const savedSnRecord = finalSnBody.records.find((record) => record.id === 'sn_api_001');
+  assert.equal(savedSnRecord?.category, 'DELIVERED');
+  assert.equal(savedSnRecord?.dostarczono, true);
+  assert.equal(savedSnRecord?.linkedOrderId, 'ord_multi_1');
+
   // 2. Add a second station (ST-2) to the same ZL
   const addStRes = await fetch(`${srv.baseUrl}/api/orders/ord_multi_1/stations`, {
     method: 'POST',
