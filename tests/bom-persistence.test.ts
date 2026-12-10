@@ -215,7 +215,7 @@ test('Versioned BOM lifecycle stores provenance, exceptions, snapshots and diff'
     firstCalculation.calculationId,
   );
   assert.equal(fetchedCalculation?.ruleSetId, draft1.id);
-  assert.equal(fetchedCalculation?.inputSnapshot.stationCode, 'ST-1');
+  assert.equal(fetchedCalculation?.stationCode, 'ST-1');
 
   assert.equal(
     await deactivateBomManualException(db, data.orderId, data.stationId, excluded.id, data.actor, '127.0.0.1'),
