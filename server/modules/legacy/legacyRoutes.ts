@@ -15,17 +15,8 @@ import { recordAuditEvent } from '../audit/auditService.ts';
 import { listActiveTaskAssignees } from '../auth/authService.ts';
 import { getClientIp, type AuthenticatedRequest } from '../auth/authMiddleware.ts';
 import { createTask, deleteTask, listTasks, updateTaskStatus } from '../tasks/taskService.ts';
+import { INITIAL_SN_SWITCHGEAR, listSnSwitchgear, saveSnSwitchgear, SnSwitchgearServiceError } from '../snSwitchgear/snSwitchgearService.ts';
 import type { DataRootPaths } from '../../storage/dataRoot.ts';
-
-const INITIAL_SN_SWITCHGEAR = [
-  { id: 'sn_rm_001', type: 'RM_AIRSET', category: 'DELIVERED', rodzaj: 'RM AirSet 24kV20kA NE-IIQ + napędy; wys. 1,625', ilosc: 1, terminDostawy: 'dostarczono', nrZamowienia: 'ZD/88/2025', projekt: 'Rozdzielnica na targi, przyjechała bez napędu w polu Q (Bakałarzewska)', lokalizacja: 'BAKAŁARZEWSKA' },
-  { id: 'sn_rm_002', type: 'RM_AIRSET', category: 'DELIVERED', rodzaj: 'RM AirSet 24kV20kA NE-IIQ + napędy; wys. 1,625', ilosc: 1, terminDostawy: 'dostarczono', nrZamowienia: 'ZD/88/2025', projekt: 'GRABÓWKA - będzie demontaż', lokalizacja: 'GRABÓWKA' },
-  { id: 'sn_rm_003', type: 'RM_AIRSET', category: 'DELIVERED', rodzaj: 'RM AirSet 24kV20kA NE-IIQ + napędy; wys. 1,625', ilosc: 1, terminDostawy: 'dostarczono', nrZamowienia: 'ZD/88/2025', projekt: 'UTRATA SUWAŁKI', lokalizacja: 'SUWAŁKI' },
-  { id: 'sn_rm_004', type: 'RM_AIRSET', category: 'DELIVERED', rodzaj: 'RM AirSet 24kV20kA NE-IIQ + napędy; wys. 1,625', ilosc: 1, terminDostawy: 'dostarczono', nrZamowienia: 'ZD/88/2025', projekt: 'UTRATA SUWAŁKI', lokalizacja: 'SUWAŁKI' },
-  { id: 'sn_rm_005', type: 'RM_AIRSET', category: 'DELIVERED', rodzaj: 'RM AirSet 24kV20kA NE-IIQ + napędy; wys. 1,625', ilosc: 1, terminDostawy: 'dostarczono', nrZamowienia: 'ZD/88/2025', projekt: 'HOŻA AUGUSTÓW', lokalizacja: 'AUGUSTÓW' },
-  { id: 'sn_rm_006', type: 'RM_AIRSET', category: 'DELIVERED', rodzaj: 'RM AirSet 24kV20kA NE-IIQ + napędy; wys. 1,625', ilosc: 1, terminDostawy: 'dostarczono', nrZamowienia: 'ZD/88/2025', projekt: 'RAJGRODZKA AUGUSTÓW', lokalizacja: 'AUGUSTÓW' },
-  { id: 'sn_rm_007', type: 'RM_AIRSET', category: 'DELIVERED', rodzaj: 'RM AirSet 24kV20kA NE-IIIQ + napędy; wys. 1,625', ilosc: 1, terminDostawy: 'dostarczono', nrZamowienia: 'ZD/88/2025', projekt: 'RAJSK HAĆKI', lokalizacja: 'RAJSK' },
-];
 
 const INITIAL_SN_CATALOG = {
   producers: ['Schneider Electric', 'EATON', 'Siemens'],
@@ -205,7 +196,6 @@ export function registerLegacyBusinessRoutes(
       legacyDir,
       doorsFile: path.join(legacyDir, 'door_orders.json'),
       obudowaVariantsFile: path.join(legacyDir, 'obudowa_variants.json'),
-      snSwitchgearFile: path.join(legacyDir, 'sn_switchgear.json'),
       snCatalogFile: path.join(legacyDir, 'sn_catalog.json'),
       doorCatalogFile: path.join(legacyDir, 'door_catalog.json'),
       tasksFile: path.join(legacyDir, 'tasks.json'),
@@ -387,14 +377,12 @@ export function registerLegacyBusinessRoutes(
     }
   });
 
-  // SN switchgear inventory
-  app.get('/api/sn-switchgear', deps.requireApiAuth, (_req, res) => {
+  // SN switchgear inventory — PostgreSQL is the source of truth.
+  app.get('/api/sn-switchgear', deps.requireApiAuth, async (_req, res) => {
     try {
-      const { snSwitchgearFile } = resolveLegacyPaths();
-      const records = readOrSeedJson<any[]>(snSwitchgearFile, INITIAL_SN_SWITCHGEAR);
-      if (!Array.isArray(records)) {
-        return res.status(500).json({ success: false, error: 'Nieprawidłowy format zestawienia rozdzielnic SN' });
-      }
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+      const records = await listSnSwitchgear(db);
       return res.json({ success: true, records, timestamp: Date.now() });
     } catch (err) {
       console.error('Error reading SN switchgear inventory:', err);
@@ -405,32 +393,27 @@ export function registerLegacyBusinessRoutes(
   app.post('/api/sn-switchgear', deps.requireApiAuth, deps.requireItemPermission('ROZDZIELNICA_SN'), async (req: AuthenticatedRequest, res) => {
     try {
       const incoming = req.body?.records;
-      const deletedIds = Array.isArray(req.body?.deletedIds) ? req.body.deletedIds.map((id: any) => String(id)) : [];
-      if (!Array.isArray(incoming)) return res.status(400).json({ success: false, error: 'Nieprawidłowy format rekordów SN' });
-      const { snSwitchgearFile } = resolveLegacyPaths();
-      const current = readOrSeedJson<any[]>(snSwitchgearFile, INITIAL_SN_SWITCHGEAR);
-      const deleted = new Set(deletedIds);
-      const merged = current.filter((record: any) => !deleted.has(String(record.id)));
-      incoming.forEach((record: any) => {
-        if (!record || !record.id) return;
-        const normalized = {
-          ...record,
-          id: String(record.id),
-          type: ['SIEMENS', 'XIRIA', 'RM_AIRSET', 'RM_AIRSET_STOEN'].includes(record.type) ? record.type : 'RM_AIRSET',
-          category: ['DELIVERED', 'TO_DELIVER', 'WAREHOUSE'].includes(record.category) ? record.category : 'TO_DELIVER',
-          ilosc: Math.max(0, Number(record.ilosc) || 0),
-        };
-        const index = merged.findIndex((existing: any) => String(existing.id) === normalized.id);
-        if (index >= 0) merged[index] = normalized;
-        else merged.push(normalized);
-      });
-      writeJsonAtomically(snSwitchgearFile, merged);
-      await auditLegacyMutation(req, 'SN_SWITCHGEAR_SAVED', 'sn_switchgear', null, {
-        upsertedCount: incoming.length,
-        deletedCount: deletedIds.length,
-      });
-      return res.json({ success: true, records: merged, timestamp: Date.now() });
+      const deletedIds = Array.isArray(req.body?.deletedIds)
+        ? req.body.deletedIds.map((id: unknown) => String(id))
+        : [];
+      if (!Array.isArray(incoming)) {
+        return res.status(400).json({ success: false, error: 'Nieprawidłowy format rekordów SN' });
+      }
+
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+      const records = await saveSnSwitchgear(
+        db,
+        incoming,
+        deletedIds,
+        req.authUser as AuthUser,
+        getClientIp(req),
+      );
+      return res.json({ success: true, records, timestamp: Date.now() });
     } catch (err) {
+      if (err instanceof SnSwitchgearServiceError) {
+        return res.status(err.statusCode).json({ success: false, error: err.message });
+      }
       console.error('Error saving SN switchgear inventory:', err);
       return res.status(500).json({ success: false, error: 'Błąd zapisu zestawienia rozdzielnic SN' });
     }
