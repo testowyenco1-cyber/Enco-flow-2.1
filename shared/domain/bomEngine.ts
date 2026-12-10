@@ -179,10 +179,14 @@ function evaluateCondition(value: unknown, condition: BomRuleCondition): boolean
       return String(value ?? '') === String(expected ?? '');
     case 'notEquals':
       return String(value ?? '') !== String(expected ?? '');
-    case 'contains':
-      return Array.isArray(value)
-        ? value.some((entry) => String(entry).includes(String(expected ?? '')))
-        : String(value ?? '').toLocaleLowerCase('pl-PL').includes(String(expected ?? '').toLocaleLowerCase('pl-PL'));
+    case 'contains': {
+      if (Array.isArray(value)) {
+        return value.some((entry) => String(entry).includes(String(expected ?? '')));
+      }
+      const actualText = String(value ?? '').toLocaleLowerCase('pl-PL');
+      const expectedText = String(expected ?? '').toLocaleLowerCase('pl-PL');
+      return actualText.includes(expectedText);
+    }
     case 'in':
       return Array.isArray(expected) && expected.some((entry) => String(entry) === String(value ?? ''));
     case 'truthy':
