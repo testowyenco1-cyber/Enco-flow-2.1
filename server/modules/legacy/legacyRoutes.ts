@@ -426,7 +426,6 @@ export function registerLegacyBusinessRoutes(
       }
       const db = deps.getDb();
       if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
-      const { doorCatalogFile } = resolveLegacyPaths();
       const saved = await saveConfiguration(db, 'catalog.door', variants, req.authUser as AuthUser, getClientIp(req), 'DOOR_CATALOG_SAVED');
       return res.json({ success: true, variants: saved, timestamp: Date.now() });
     } catch (err) {
@@ -837,21 +836,27 @@ export function registerLegacyBusinessRoutes(
     }
   });
 
-  // Enclosure sizes
-  app.get('/api/obudowa-variants', deps.requireApiAuth, (_req, res) => {
+  // Enclosure sizes — PostgreSQL configuration store.
+  app.get('/api/obudowa-variants', deps.requireApiAuth, async (_req, res) => {
     try {
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { obudowaVariantsFile } = resolveLegacyPaths();
-      const variants = readOrSeedJson<any[]>(obudowaVariantsFile, []);
-      return res.json({ success: true, variants: Array.isArray(variants) ? variants : [], timestamp: Date.now() });
+      const loaded = await loadConfiguration<any[]>(db, 'enclosure.variants', obudowaVariantsFile, []);
+      const variants = Array.isArray(loaded.value) ? loaded.value : [];
+      return res.json({ success: true, variants, timestamp: Date.now() });
     } catch (err) {
       console.error('Error reading shared enclosure sizes:', err);
       return res.status(500).json({ success: false, error: 'Błąd odczytu katalogu rozmiarów obudów' });
     }
   });
 
-  app.post('/api/obudowa-variants', deps.requireApiAuth, deps.requireItemPermission('OBUDOWA'), (req, res) => {
+  app.post('/api/obudowa-variants', deps.requireApiAuth, deps.requireItemPermission('OBUDOWA'), async (req: AuthenticatedRequest, res) => {
     try {
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { obudowaVariantsFile } = resolveLegacyPaths();
+
       if (Array.isArray(req.body?.variants)) {
         const variants = req.body.variants;
         const ids = new Set<string>();
@@ -875,9 +880,10 @@ export function registerLegacyBusinessRoutes(
           if (ids.has(variant.id)) return res.status(400).json({ success: false, error: 'Identyfikatory wariantów obudów muszą być unikalne.' });
           ids.add(variant.id);
         }
-        writeJsonAtomically(obudowaVariantsFile, variants);
-        return res.json({ success: true, variants, timestamp: Date.now() });
+        const saved = await saveConfiguration(db, 'enclosure.variants', variants, req.authUser as AuthUser, getClientIp(req), 'ENCLOSURE_VARIANTS_SAVED');
+        return res.json({ success: true, variants: saved, timestamp: Date.now() });
       }
+
       const incoming = req.body?.variant;
       const type = incoming?.type;
       const name = typeof incoming?.name === 'string' ? incoming.name.trim() : '';
@@ -897,7 +903,9 @@ export function registerLegacyBusinessRoutes(
       ) {
         return res.status(400).json({ success: false, error: 'Nieprawidłowe dane niestandardowego rozmiaru obudowy' });
       }
-      const variants = readOrSeedJson<any[]>(obudowaVariantsFile, []);
+
+      const loaded = await loadConfiguration<any[]>(db, 'enclosure.variants', obudowaVariantsFile, []);
+      const variants = Array.isArray(loaded.value) ? [...loaded.value] : [];
       const normalized = {
         ...incoming,
         id: String(incoming.id || `custom_${type.toLowerCase()}_${Date.now()}`),
@@ -911,8 +919,8 @@ export function registerLegacyBusinessRoutes(
       const index = variants.findIndex((v: any) => v.type === type && String(v.name).toLocaleLowerCase() === name.toLocaleLowerCase());
       if (index >= 0) variants[index] = normalized;
       else variants.push(normalized);
-      writeJsonAtomically(obudowaVariantsFile, variants);
-      return res.json({ success: true, variants, timestamp: Date.now() });
+      const saved = await saveConfiguration(db, 'enclosure.variants', variants, req.authUser as AuthUser, getClientIp(req), 'ENCLOSURE_VARIANT_SAVED');
+      return res.json({ success: true, variants: saved, timestamp: Date.now() });
     } catch (err) {
       console.error('Error saving shared enclosure size:', err);
       return res.status(500).json({ success: false, error: 'Błąd zapisu katalogu rozmiarów obudów' });
