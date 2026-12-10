@@ -205,6 +205,25 @@ function joinUnique(values: string[], fallback = '—'): string {
   return unique.length > 0 ? unique.join(' | ') : fallback;
 }
 
+const MATERIAL_STATUS_PRIORITY: Record<ItemStatus, number> = {
+  PROBLEM: 0,
+  NOT_ORDERED: 1,
+  ORDERED: 2,
+  IN_PROGRESS: 3,
+  READY: 4,
+  NOT_APPLICABLE: 5,
+};
+
+function aggregateMaterialStatus(statuses: ItemStatus[]): ItemStatus {
+  const applicable = statuses.filter((status) => status !== 'NOT_APPLICABLE');
+  if (applicable.length === 0) {
+    return statuses.length > 0 ? 'NOT_APPLICABLE' : 'NOT_ORDERED';
+  }
+  return applicable.reduce((worst, current) =>
+    MATERIAL_STATUS_PRIORITY[current] < MATERIAL_STATUS_PRIORITY[worst] ? current : worst,
+  );
+}
+
 export function buildMaterialScheduleRows(
   orders: OrderRecord[],
   doorOrders: DoorOrderSummaryLike[] = [],
@@ -275,19 +294,19 @@ export function buildMaterialScheduleRows(
       col3TypStacji: stations.length > 1 ? `${typStacji} (${stations.length} st.)` : typStacji,
       col4NrZL: order.orderNumber,
       col5SN: joinUnique(breakdowns.map((b) => b.snLabel)),
-      col5SNStatus: firstBreakdown?.snStatus || 'NOT_ORDERED',
+      col5SNStatus: aggregateMaterialStatus(breakdowns.map((item) => item.snStatus)),
       col6Drzwi: joinUnique(breakdowns.map((b) => b.drzwiLabel)),
-      col6DrzwiStatus: firstBreakdown?.drzwiStatus || 'NOT_ORDERED',
+      col6DrzwiStatus: aggregateMaterialStatus(breakdowns.map((item) => item.drzwiStatus)),
       col7WkladkiBezpiecznikowe: joinUnique(wkladkiValues),
       col8NN: joinUnique(breakdowns.map((b) => b.nnLabel)),
-      col8NNStatus: firstBreakdown?.nnStatus || 'NOT_ORDERED',
+      col8NNStatus: aggregateMaterialStatus(breakdowns.map((item) => item.nnStatus)),
       col9NrNN: joinUnique(sectionsList.map((s) => s.H.nrNN || s.H.kategoria)),
       col10Szafka: joinUnique(breakdowns.map((b) => b.szafkaLabel)),
-      col10SzafkaStatus: firstBreakdown?.szafkaStatus || 'NOT_ORDERED',
+      col10SzafkaStatus: aggregateMaterialStatus(breakdowns.map((item) => item.szafkaStatus)),
       col11PrzekladnikiSensory: joinUnique(przekladnikiValues),
       col12CpzSzkKpl: joinUnique(cpzValues),
       col13MostKablowySN: joinUnique(breakdowns.map((b) => b.mostLabel)),
-      col13MostStatus: firstBreakdown?.mostStatus || 'NOT_ORDERED',
+      col13MostStatus: aggregateMaterialStatus(breakdowns.map((item) => item.mostStatus)),
       col14PokrywyWklady: joinUnique(breakdowns.map((b) => b.pokrywyWkladyLabel)),
       col15KombajnInne: joinUnique(kombajnValues),
       col16Opisy: joinUnique(opisyValues),

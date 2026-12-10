@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { CircuitBoard, Search, Plus, Trash2, RefreshCw, ExternalLink, PackageCheck, Truck, Warehouse, ArrowUpDown, ChevronUp, ChevronDown, Copy, Download } from 'lucide-react';
 import { Order } from '../types/enco';
 import { UserRoleProfile, USER_PROFILES, canEditItemType } from '../types/userRole';
+import { SNAllocationsPanel } from './SNAllocationsPanel';
 
 type SNType = 'SIEMENS' | 'XIRIA' | 'RM_AIRSET' | 'RM_AIRSET_STOEN';
 type SNCategory = 'DELIVERED' | 'TO_DELIVER' | 'WAREHOUSE';
@@ -381,5 +382,13 @@ export const SNOrdersView: React.FC<Props> = ({ orders, currentProfile, onNaviga
         </table>
       </div>}
     </div>
+
+    <SNAllocationsPanel
+      orders={orders}
+      records={records}
+      currentProfile={profile}
+      refreshToken={refreshToken}
+      onNavigateToOrder={onNavigateToOrder}
+    />
   </section>;
 };

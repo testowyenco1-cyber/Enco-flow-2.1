@@ -210,6 +210,26 @@ test('Storage lock rejects concurrent active instance and recovers expired or de
   assert.equal(recovered.health.lock?.staleRecovered, true);
 });
 
+test('Production startup refuses embedded PGlite and requires an external PostgreSQL connection', async (t) => {
+  const dirs = makeTempDirs();
+  t.after(() => fs.rmSync(dirs.base, { recursive: true, force: true }));
+
+  const productionWithoutPostgres = await initializeAndValidateEnvironment({
+    env: makeEnv(dirs, { NODE_ENV: 'production' }),
+    repoRoot: process.cwd(),
+    heartbeatIntervalMs: 0,
+  });
+  t.after(() => productionWithoutPostgres.shutdown());
+
+  assert.equal(productionWithoutPostgres.health.status, 'fail_safe');
+  assert.equal(productionWithoutPostgres.health.failureCode, 'POSTGRES_REQUIRED_IN_PRODUCTION');
+  assert.equal(
+    fs.existsSync(dirs.pgDataDir),
+    false,
+    'Production must not silently initialize an embedded PGlite database.',
+  );
+});
+
 test('Path separation & strict env guards reject repo path, backup-inside-data-root, missing prod env, and unallowed init', async (t) => {
   const dirs = makeTempDirs();
   t.after(() => fs.rmSync(dirs.base, { recursive: true, force: true }));

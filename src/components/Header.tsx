@@ -6,6 +6,7 @@ import { Plus, RefreshCw, Zap, Layers, AlertTriangle, Lock, CircuitBoard, Menu, 
 import type { UserRoleProfile } from '../types/userRole';
 import type { AuthUser } from '../types/auth';
 import { UserRoleSelector } from './UserRoleSelector';
+import { NotificationCenter } from './NotificationCenter';
 
 interface HeaderProps {
   sidebarOpen: boolean;
@@ -33,6 +34,7 @@ interface HeaderProps {
   onLogout: () => void;
   onOpenUserAdmin: () => void;
   onOpenSystemAdmin?: () => void;
+  onOpenOrder: (orderId: string) => void;
 }
 
 const modules = [
@@ -59,7 +61,7 @@ export const Header: React.FC<HeaderProps> = ({
   activeTab = 'all', onSelectTab, problemCount = 0, actionOrders = [],
   activeModule = 'orders', onSelectModule,
   doorOrdersCount = 0, doorOverdueCount = 0,
-  currentProfile, authUser, onLogout, onOpenUserAdmin, onOpenSystemAdmin,
+  currentProfile, authUser, onLogout, onOpenUserAdmin, onOpenSystemAdmin, onOpenOrder,
 }) => {
   const [actionTasks, setActionTasks] = useState<EncoTask[] | null>(null);
   useEffect(() => {
@@ -155,6 +157,7 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="flex-1 min-w-0" />
 
         <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+          <NotificationCenter onOpenOrder={onOpenOrder} />
           <div className="min-w-0">
             <UserRoleSelector
               currentUser={authUser}

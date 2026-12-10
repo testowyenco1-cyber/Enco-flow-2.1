@@ -2,7 +2,6 @@ import type { Express } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { randomBytes } from 'node:crypto';
-import { INITIAL_DOOR_ORDERS } from '../../../src/data/mockDoorOrders.ts';
 import {
   ALLOWED_AUTH_DEPARTMENTS,
   DEPARTMENT_LABELS,
@@ -14,17 +13,12 @@ import type { SqlExecutor } from '../../db/sqlExecutor.ts';
 import { recordAuditEvent } from '../audit/auditService.ts';
 import { listActiveTaskAssignees } from '../auth/authService.ts';
 import { getClientIp, type AuthenticatedRequest } from '../auth/authMiddleware.ts';
+import { createTask, deleteTask, listTasks, updateTaskStatus } from '../tasks/taskService.ts';
+import { listSnSwitchgear, saveSnSwitchgear, SnSwitchgearServiceError } from '../snSwitchgear/snSwitchgearService.ts';
+import { createSnSwitchgearAllocation, listSnInventoryAvailability, listSnSwitchgearAllocations, SnAllocationServiceError, updateSnSwitchgearAllocationStatus } from '../snSwitchgear/snAllocationService.ts';
+import { listDoorOrders, saveDoorOrders, resetDoorOrdersToDefaults, DoorOrderServiceError } from '../doorOrders/doorOrderService.ts';
+import { loadConfiguration, saveConfiguration } from '../configuration/configurationService.ts';
 import type { DataRootPaths } from '../../storage/dataRoot.ts';
-
-const INITIAL_SN_SWITCHGEAR = [
-  { id: 'sn_rm_001', type: 'RM_AIRSET', category: 'DELIVERED', rodzaj: 'RM AirSet 24kV20kA NE-IIQ + napędy; wys. 1,625', ilosc: 1, terminDostawy: 'dostarczono', nrZamowienia: 'ZD/88/2025', projekt: 'Rozdzielnica na targi, przyjechała bez napędu w polu Q (Bakałarzewska)', lokalizacja: 'BAKAŁARZEWSKA' },
-  { id: 'sn_rm_002', type: 'RM_AIRSET', category: 'DELIVERED', rodzaj: 'RM AirSet 24kV20kA NE-IIQ + napędy; wys. 1,625', ilosc: 1, terminDostawy: 'dostarczono', nrZamowienia: 'ZD/88/2025', projekt: 'GRABÓWKA - będzie demontaż', lokalizacja: 'GRABÓWKA' },
-  { id: 'sn_rm_003', type: 'RM_AIRSET', category: 'DELIVERED', rodzaj: 'RM AirSet 24kV20kA NE-IIQ + napędy; wys. 1,625', ilosc: 1, terminDostawy: 'dostarczono', nrZamowienia: 'ZD/88/2025', projekt: 'UTRATA SUWAŁKI', lokalizacja: 'SUWAŁKI' },
-  { id: 'sn_rm_004', type: 'RM_AIRSET', category: 'DELIVERED', rodzaj: 'RM AirSet 24kV20kA NE-IIQ + napędy; wys. 1,625', ilosc: 1, terminDostawy: 'dostarczono', nrZamowienia: 'ZD/88/2025', projekt: 'UTRATA SUWAŁKI', lokalizacja: 'SUWAŁKI' },
-  { id: 'sn_rm_005', type: 'RM_AIRSET', category: 'DELIVERED', rodzaj: 'RM AirSet 24kV20kA NE-IIQ + napędy; wys. 1,625', ilosc: 1, terminDostawy: 'dostarczono', nrZamowienia: 'ZD/88/2025', projekt: 'HOŻA AUGUSTÓW', lokalizacja: 'AUGUSTÓW' },
-  { id: 'sn_rm_006', type: 'RM_AIRSET', category: 'DELIVERED', rodzaj: 'RM AirSet 24kV20kA NE-IIQ + napędy; wys. 1,625', ilosc: 1, terminDostawy: 'dostarczono', nrZamowienia: 'ZD/88/2025', projekt: 'RAJGRODZKA AUGUSTÓW', lokalizacja: 'AUGUSTÓW' },
-  { id: 'sn_rm_007', type: 'RM_AIRSET', category: 'DELIVERED', rodzaj: 'RM AirSet 24kV20kA NE-IIIQ + napędy; wys. 1,625', ilosc: 1, terminDostawy: 'dostarczono', nrZamowienia: 'ZD/88/2025', projekt: 'RAJSK HAĆKI', lokalizacja: 'RAJSK' },
-];
 
 const INITIAL_SN_CATALOG = {
   producers: ['Schneider Electric', 'EATON', 'Siemens'],
@@ -109,79 +103,6 @@ function writeJsonAtomically(filePath: string, data: unknown): void {
   fs.renameSync(tempPath, filePath);
 }
 
-function mergeConcurrentValue(base: any, incoming: any, current: any, fieldPath: string, conflicts: string[]): any {
-  const equal = (a: any, b: any) => JSON.stringify(a) === JSON.stringify(b);
-  if (equal(incoming, base)) return current;
-  if (equal(current, base)) return incoming;
-  if (equal(incoming, current)) return current;
-
-  const isObject = (value: any) => value !== null && typeof value === 'object' && !Array.isArray(value);
-  if (isObject(base) && isObject(incoming) && isObject(current)) {
-    const merged: Record<string, any> = { ...current };
-    const keys = new Set([...Object.keys(base), ...Object.keys(incoming), ...Object.keys(current)]);
-    for (const key of keys) {
-      const p = fieldPath ? `${fieldPath}.${key}` : key;
-      const hasBase = Object.prototype.hasOwnProperty.call(base, key);
-      const hasIncoming = Object.prototype.hasOwnProperty.call(incoming, key);
-      const hasCurrent = Object.prototype.hasOwnProperty.call(current, key);
-      if ((key === 'updatedAt' || (key === 'status' && fieldPath === '')) && hasIncoming) {
-        merged[key] = incoming[key];
-        continue;
-      }
-      if (hasBase && !hasIncoming) {
-        if (!hasCurrent || equal(current[key], base[key])) delete merged[key];
-        else conflicts.push(p);
-      } else if (!hasBase && hasIncoming) {
-        if (!hasCurrent) merged[key] = incoming[key];
-        else if (!equal(current[key], incoming[key])) conflicts.push(p);
-      } else if (hasBase && hasIncoming) {
-        if (!hasCurrent) {
-          if (!equal(incoming[key], base[key])) conflicts.push(p);
-        } else {
-          merged[key] = mergeConcurrentValue(base[key], incoming[key], current[key], p, conflicts);
-        }
-      }
-    }
-    return merged;
-  }
-
-  const keyedArray = (value: any) =>
-    Array.isArray(value) && value.every((entry) => entry && typeof entry === 'object' && typeof entry.id === 'string');
-  if (keyedArray(base) && keyedArray(incoming) && keyedArray(current)) {
-    const baseMap = new Map<string, any>(base.map((entry: any) => [entry.id, entry]));
-    const incomingMap = new Map<string, any>(incoming.map((entry: any) => [entry.id, entry]));
-    const currentMap = new Map<string, any>(current.map((entry: any) => [entry.id, entry]));
-    const mergedMap = new Map(currentMap);
-    for (const id of new Set([...baseMap.keys(), ...incomingMap.keys(), ...currentMap.keys()])) {
-      const b: any = baseMap.get(id);
-      const n: any = incomingMap.get(id);
-      const cur: any = currentMap.get(id);
-      const p = `${fieldPath}[${id}]`;
-      if (b && !n) {
-        if (!cur || equal(cur, b)) mergedMap.delete(id);
-        else conflicts.push(p);
-      } else if (!b && n) {
-        if (!cur) mergedMap.set(id, n);
-        else if (!equal(cur, n)) conflicts.push(p);
-      } else if (b && n && cur) {
-        mergedMap.set(id, mergeConcurrentValue(b, n, cur, p, conflicts));
-      } else if (b && n && !cur && !equal(b, n)) {
-        conflicts.push(p);
-      }
-    }
-    return Array.from(mergedMap.values());
-  }
-
-  conflicts.push(fieldPath || '(rekord)');
-  return current;
-}
-
-/**
- * Rejestruje dotychczasowe moduły biznesowe 2.0/2.1 w trybie współistnienia przejściowego
- * (do czasu migracji poszczególnych modułów w Etapach 2–5).
- * Dane przechowuje wyłącznie wewnątrz zewnętrznego ENCO_FLOW_DATA_ROOT/legacy_2x oraz files/orders,
- * nigdy nie modyfikując katalogów roboczych w repozytorium.
- */
 export function registerLegacyBusinessRoutes(
   app: Express,
   deps: {
@@ -202,9 +123,7 @@ export function registerLegacyBusinessRoutes(
     fs.mkdirSync(legacyDir, { recursive: true });
     return {
       legacyDir,
-      doorsFile: path.join(legacyDir, 'door_orders.json'),
       obudowaVariantsFile: path.join(legacyDir, 'obudowa_variants.json'),
-      snSwitchgearFile: path.join(legacyDir, 'sn_switchgear.json'),
       snCatalogFile: path.join(legacyDir, 'sn_catalog.json'),
       doorCatalogFile: path.join(legacyDir, 'door_catalog.json'),
       tasksFile: path.join(legacyDir, 'tasks.json'),
@@ -214,17 +133,6 @@ export function registerLegacyBusinessRoutes(
     };
   };
 
-  const readOrSeedJson = <T>(filePath: string, fallback: T): T => {
-    if (!fs.existsSync(filePath)) {
-      writeJsonAtomically(filePath, fallback);
-      return fallback;
-    }
-    try {
-      return JSON.parse(fs.readFileSync(filePath, 'utf-8')) as T;
-    } catch {
-      return fallback;
-    }
-  };
 
   const auditLegacyMutation = async (
     req: AuthenticatedRequest,
@@ -247,7 +155,7 @@ export function registerLegacyBusinessRoutes(
     }).catch(() => undefined);
   };
 
-  // Tasks — assignees and orders sourced from PostgreSQL!
+  // Tasks — persistent PostgreSQL registry.
   app.get('/api/tasks/meta', deps.requireApiAuth, async (_req, res) => {
     try {
       const db = deps.getDb();
@@ -260,11 +168,12 @@ export function registerLegacyBusinessRoutes(
     }
   });
 
-  app.get('/api/tasks', deps.requireApiAuth, (_req, res) => {
+  app.get('/api/tasks', deps.requireApiAuth, async (_req, res) => {
     try {
-      const { tasksFile } = resolveLegacyPaths();
-      const tasks = readOrSeedJson<any[]>(tasksFile, []);
-      return res.json({ success: true, tasks: Array.isArray(tasks) ? tasks : [], timestamp: Date.now() });
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+      const tasks = await listTasks(db);
+      return res.json({ success: true, tasks, timestamp: Date.now() });
     } catch (err) {
       console.error('Reading tasks failed:', err);
       return res.status(500).json({ success: false, error: 'Nie udało się pobrać zadań.' });
@@ -277,13 +186,14 @@ export function registerLegacyBusinessRoutes(
       if (actor.departments.length === 0 && !actor.isAdmin) {
         return res.status(403).json({ success: false, error: 'Konto tylko do podglądu nie może tworzyć zadań.' });
       }
-      const orderId = typeof req.body?.orderId === 'string' ? req.body.orderId : '';
+
+      const orderId = typeof req.body?.orderId === 'string' ? req.body.orderId.trim() : '';
       const description = typeof req.body?.description === 'string' ? req.body.description.trim() : '';
       const dueDate = typeof req.body?.dueDate === 'string' ? req.body.dueDate : '';
       const assigneeType = req.body?.assigneeType;
-      const { tasksFile } = resolveLegacyPaths();
       const db = deps.getDb();
       if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+
       const orderRes = await db.query<{
         id: string;
         order_number: string;
@@ -295,20 +205,22 @@ export function registerLegacyBusinessRoutes(
       if (!description || description.length > 500) {
         return res.status(400).json({ success: false, error: 'Opis zadania jest wymagany (maksymalnie 500 znaków).' });
       }
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate) || Number.isNaN(new Date(`${dueDate}T00:00:00`).getTime())) {
+      const parsedDueDate = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(dueDate) ? new Date(`${dueDate}T00:00:00Z`) : null;
+      if (!parsedDueDate || Number.isNaN(parsedDueDate.getTime()) || parsedDueDate.toISOString().slice(0, 10) !== dueDate) {
         return res.status(400).json({ success: false, error: 'Wybierz prawidłowy termin wykonania.' });
       }
       const users = await listActiveTaskAssignees(db);
 
-      let assigneeDepartment: string | undefined;
+      let assigneeDepartment: AuthDepartmentId | undefined;
       let assigneeUserId: string | undefined;
       let assigneeName = '';
       if (assigneeType === 'department') {
-        assigneeDepartment = req.body?.assigneeDepartment;
-        if (!ALLOWED_AUTH_DEPARTMENTS.includes(assigneeDepartment as AuthDepartmentId)) {
+        const requestedDepartment = req.body?.assigneeDepartment;
+        if (!ALLOWED_AUTH_DEPARTMENTS.includes(requestedDepartment as AuthDepartmentId)) {
           return res.status(400).json({ success: false, error: 'Wybierz prawidłowy dział odpowiedzialny.' });
         }
-        assigneeName = DEPARTMENT_LABELS[assigneeDepartment as AuthDepartmentId] || assigneeDepartment!;
+        assigneeDepartment = requestedDepartment as AuthDepartmentId;
+        assigneeName = DEPARTMENT_LABELS[assigneeDepartment] || assigneeDepartment;
       } else if (assigneeType === 'person') {
         assigneeUserId = typeof req.body?.assigneeUserId === 'string' ? req.body.assigneeUserId : '';
         const assignee = users.find((user) => user.id === assigneeUserId);
@@ -319,29 +231,24 @@ export function registerLegacyBusinessRoutes(
         return res.status(400).json({ success: false, error: 'Wybierz osobę albo dział odpowiedzialny.' });
       }
 
-      const now = new Date().toISOString();
-      const task = {
-        id: `task_${randomBytes(12).toString('hex')}`,
-        orderId,
-        orderNumber: String(orderRow.order_number || ''),
-        projectName: String(orderRow.project_name || ''),
-        client: String(orderRow.client || ''),
-        description,
-        assigneeType,
-        assigneeDepartment,
-        assigneeUserId,
-        assigneeName,
-        dueDate,
-        status: 'todo',
-        createdByUserId: actor.id,
-        createdByName: actor.displayName,
-        createdAt: now,
-        updatedAt: now,
-      };
-      const tasks = readOrSeedJson<any[]>(tasksFile, []);
-      tasks.push(task);
-      writeJsonAtomically(tasksFile, tasks);
-      await auditLegacyMutation(req, 'TASK_CREATED', 'task', task.id, { orderId, assigneeName });
+      const task = await createTask(
+        db,
+        {
+          id: `task_${randomBytes(12).toString('hex')}`,
+          orderId,
+          orderNumber: String(orderRow.order_number || ''),
+          projectName: String(orderRow.project_name || ''),
+          client: String(orderRow.client || ''),
+          description,
+          assigneeType,
+          assigneeDepartment,
+          assigneeUserId,
+          assigneeName,
+          dueDate,
+        },
+        actor,
+        getClientIp(req),
+      );
       return res.status(201).json({ success: true, task });
     } catch (err) {
       console.error('Creating task failed:', err);
@@ -359,14 +266,11 @@ export function registerLegacyBusinessRoutes(
       if (!['todo', 'in_progress', 'done'].includes(status)) {
         return res.status(400).json({ success: false, error: 'Nieprawidłowy status zadania.' });
       }
-      const { tasksFile } = resolveLegacyPaths();
-      const tasks = readOrSeedJson<any[]>(tasksFile, []);
-      const index = tasks.findIndex((task) => task.id === req.params.taskId);
-      if (index < 0) return res.status(404).json({ success: false, error: 'Nie znaleziono zadania.' });
-      tasks[index] = { ...tasks[index], status, updatedAt: new Date().toISOString() };
-      writeJsonAtomically(tasksFile, tasks);
-      await auditLegacyMutation(req, 'TASK_STATUS_UPDATED', 'task', String(req.params.taskId), { status });
-      return res.json({ success: true, task: tasks[index] });
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+      const task = await updateTaskStatus(db, String(req.params.taskId), status, actor, getClientIp(req));
+      if (!task) return res.status(404).json({ success: false, error: 'Nie znaleziono zadania.' });
+      return res.json({ success: true, task });
     } catch (err) {
       console.error('Updating task failed:', err);
       return res.status(500).json({ success: false, error: 'Nie udało się zmienić statusu zadania.' });
@@ -379,13 +283,10 @@ export function registerLegacyBusinessRoutes(
       if (!actor.isAdmin && actor.departments.length === 0) {
         return res.status(403).json({ success: false, error: 'Konto tylko do podglądu nie może usuwać zadań.' });
       }
-      const { tasksFile } = resolveLegacyPaths();
-      const tasks = readOrSeedJson<any[]>(tasksFile, []);
-      const task = tasks.find((item) => item.id === req.params.taskId);
-      if (!task) return res.status(404).json({ success: false, error: 'Nie znaleziono zadania.' });
-      const remaining = tasks.filter((item) => item.id !== task.id);
-      writeJsonAtomically(tasksFile, remaining);
-      await auditLegacyMutation(req, 'TASK_DELETED', 'task', task.id);
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+      const deleted = await deleteTask(db, String(req.params.taskId), actor, getClientIp(req));
+      if (!deleted) return res.status(404).json({ success: false, error: 'Nie znaleziono zadania.' });
       return res.json({ success: true });
     } catch (err) {
       console.error('Deleting task failed:', err);
@@ -393,14 +294,12 @@ export function registerLegacyBusinessRoutes(
     }
   });
 
-  // SN switchgear inventory
-  app.get('/api/sn-switchgear', deps.requireApiAuth, (_req, res) => {
+  // SN switchgear inventory — PostgreSQL is the source of truth.
+  app.get('/api/sn-switchgear', deps.requireApiAuth, async (_req, res) => {
     try {
-      const { snSwitchgearFile } = resolveLegacyPaths();
-      const records = readOrSeedJson<any[]>(snSwitchgearFile, INITIAL_SN_SWITCHGEAR);
-      if (!Array.isArray(records)) {
-        return res.status(500).json({ success: false, error: 'Nieprawidłowy format zestawienia rozdzielnic SN' });
-      }
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+      const records = await listSnSwitchgear(db);
       return res.json({ success: true, records, timestamp: Date.now() });
     } catch (err) {
       console.error('Error reading SN switchgear inventory:', err);
@@ -411,45 +310,118 @@ export function registerLegacyBusinessRoutes(
   app.post('/api/sn-switchgear', deps.requireApiAuth, deps.requireItemPermission('ROZDZIELNICA_SN'), async (req: AuthenticatedRequest, res) => {
     try {
       const incoming = req.body?.records;
-      const deletedIds = Array.isArray(req.body?.deletedIds) ? req.body.deletedIds.map((id: any) => String(id)) : [];
-      if (!Array.isArray(incoming)) return res.status(400).json({ success: false, error: 'Nieprawidłowy format rekordów SN' });
-      const { snSwitchgearFile } = resolveLegacyPaths();
-      const current = readOrSeedJson<any[]>(snSwitchgearFile, INITIAL_SN_SWITCHGEAR);
-      const deleted = new Set(deletedIds);
-      const merged = current.filter((record: any) => !deleted.has(String(record.id)));
-      incoming.forEach((record: any) => {
-        if (!record || !record.id) return;
-        const normalized = {
-          ...record,
-          id: String(record.id),
-          type: ['SIEMENS', 'XIRIA', 'RM_AIRSET', 'RM_AIRSET_STOEN'].includes(record.type) ? record.type : 'RM_AIRSET',
-          category: ['DELIVERED', 'TO_DELIVER', 'WAREHOUSE'].includes(record.category) ? record.category : 'TO_DELIVER',
-          ilosc: Math.max(0, Number(record.ilosc) || 0),
-        };
-        const index = merged.findIndex((existing: any) => String(existing.id) === normalized.id);
-        if (index >= 0) merged[index] = normalized;
-        else merged.push(normalized);
-      });
-      writeJsonAtomically(snSwitchgearFile, merged);
-      await auditLegacyMutation(req, 'SN_SWITCHGEAR_SAVED', 'sn_switchgear', null, {
-        upsertedCount: incoming.length,
-        deletedCount: deletedIds.length,
-      });
-      return res.json({ success: true, records: merged, timestamp: Date.now() });
+      const deletedIds = Array.isArray(req.body?.deletedIds)
+        ? req.body.deletedIds.map((id: unknown) => String(id))
+        : [];
+      if (!Array.isArray(incoming)) {
+        return res.status(400).json({ success: false, error: 'Nieprawidłowy format rekordów SN' });
+      }
+
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+      const records = await saveSnSwitchgear(
+        db,
+        incoming,
+        deletedIds,
+        req.authUser as AuthUser,
+        getClientIp(req),
+      );
+      return res.json({ success: true, records, timestamp: Date.now() });
     } catch (err) {
+      if (err instanceof SnSwitchgearServiceError) {
+        return res.status(err.statusCode).json({ success: false, error: err.message });
+      }
       console.error('Error saving SN switchgear inventory:', err);
       return res.status(500).json({ success: false, error: 'Błąd zapisu zestawienia rozdzielnic SN' });
     }
   });
 
-  // Door orders
-  app.get('/api/door-orders', deps.requireApiAuth, (_req, res) => {
+  // SN switchgear allocations — quantity reservation and Pyskowice hand-off.
+  app.get('/api/sn-switchgear/allocations', deps.requireApiAuth, async (req, res) => {
     try {
-      const { doorsFile } = resolveLegacyPaths();
-      const doorOrders = readOrSeedJson<any[]>(doorsFile, INITIAL_DOOR_ORDERS);
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+      const orderId = typeof req.query?.orderId === 'string' ? req.query.orderId : undefined;
+      const inventoryId = typeof req.query?.inventoryId === 'string' ? req.query.inventoryId : undefined;
+      const stationId = typeof req.query?.stationId === 'string' ? req.query.stationId : undefined;
+      const allocations = await listSnSwitchgearAllocations(db, { orderId, inventoryId, stationId });
+      return res.json({ success: true, allocations, timestamp: Date.now() });
+    } catch (err) {
+      console.error('Error reading SN switchgear allocations:', err);
+      return res.status(500).json({ success: false, error: 'Nie udało się pobrać alokacji rozdzielnic SN.' });
+    }
+  });
+
+  app.get('/api/sn-switchgear/availability', deps.requireApiAuth, async (_req, res) => {
+    try {
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+      const availability = await listSnInventoryAvailability(db);
+      return res.json({ success: true, availability, timestamp: Date.now() });
+    } catch (err) {
+      console.error('Error reading SN inventory availability:', err);
+      return res.status(500).json({ success: false, error: 'Nie udało się pobrać dostępnych ilości rozdzielnic SN.' });
+    }
+  });
+
+  app.post('/api/sn-switchgear/allocations', deps.requireApiAuth, deps.requireItemPermission('ROZDZIELNICA_SN'), async (req: AuthenticatedRequest, res) => {
+    try {
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+      const allocation = await createSnSwitchgearAllocation(
+        db,
+        {
+          id: `sna_${randomBytes(12).toString('hex')}`,
+          inventoryId: typeof req.body?.inventoryId === 'string' ? req.body.inventoryId : '',
+          orderId: typeof req.body?.orderId === 'string' ? req.body.orderId : '',
+          stationId: typeof req.body?.stationId === 'string' ? req.body.stationId : '',
+          quantity: req.body?.quantity,
+          notes: req.body?.notes,
+        },
+        req.authUser as AuthUser,
+        getClientIp(req),
+      );
+      return res.status(201).json({ success: true, allocation, timestamp: Date.now() });
+    } catch (err) {
+      if (err instanceof SnAllocationServiceError) {
+        return res.status(err.statusCode).json({ success: false, error: err.message });
+      }
+      console.error('Error creating SN switchgear allocation:', err);
+      return res.status(500).json({ success: false, error: 'Nie udało się zarezerwować rozdzielnicy SN.' });
+    }
+  });
+
+  app.patch('/api/sn-switchgear/allocations/:allocationId/status', deps.requireApiAuth, deps.requireItemPermission('ROZDZIELNICA_SN'), async (req: AuthenticatedRequest, res) => {
+    try {
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+      const allocation = await updateSnSwitchgearAllocationStatus(
+        db,
+        String(req.params.allocationId || ''),
+        req.body?.status,
+        req.body?.notes,
+        req.authUser as AuthUser,
+        getClientIp(req),
+      );
+      return res.json({ success: true, allocation, timestamp: Date.now() });
+    } catch (err) {
+      if (err instanceof SnAllocationServiceError) {
+        return res.status(err.statusCode).json({ success: false, error: err.message });
+      }
+      console.error('Error changing SN switchgear allocation status:', err);
+      return res.status(500).json({ success: false, error: 'Nie udało się zmienić statusu alokacji rozdzielnicy SN.' });
+    }
+  });
+
+  // Door orders — PostgreSQL source of truth with field-level conflict detection.
+  app.get('/api/door-orders', deps.requireApiAuth, async (_req, res) => {
+    try {
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+      const doorOrders = await listDoorOrders(db);
       return res.json({ success: true, doorOrders, timestamp: Date.now() });
     } catch (err) {
-      console.error('Error reading door orders file:', err);
+      console.error('Error reading door orders:', err);
       return res.status(500).json({ success: false, error: 'Błąd odczytu zamówień drzwi z serwera' });
     }
   });
@@ -460,67 +432,38 @@ export function registerLegacyBusinessRoutes(
       if (!Array.isArray(doorOrders)) {
         return res.status(400).json({ success: false, error: 'Nieprawidłowy format zamówień drzwi' });
       }
-      const { doorsFile } = resolveLegacyPaths();
-      const serverDoorOrders = readOrSeedJson<any[]>(doorsFile, INITIAL_DOOR_ORDERS);
-      const bases = new Map<string, any>(
-        (Array.isArray(baseDoorOrders) ? baseDoorOrders : [])
-          .filter((entry: any) => entry && typeof entry.id === 'string')
-          .map((entry: any) => [String(entry.id), entry]),
-      );
-      const mergedIncoming: any[] = [];
-      for (const incoming of doorOrders) {
-        if (!incoming || typeof incoming.id !== 'string') {
-          return res.status(400).json({ success: false, error: 'Każde zamówienie drzwi musi mieć identyfikator.' });
-        }
-        const existing = serverDoorOrders.find((entry: any) => String(entry.id) === String(incoming.id));
-        if (!existing) {
-          mergedIncoming.push(incoming);
-          continue;
-        }
-        const base = bases.get(String(incoming.id));
-        if (base) {
-          const conflicts: string[] = [];
-          const candidate = mergeConcurrentValue(base, incoming, existing, 'doorOrder', conflicts);
-          if (conflicts.length) {
-            return res.status(409).json({
-              success: false,
-              conflict: true,
-              error: 'Inny użytkownik zmienił te same pola w zamówieniu drzwi. Odśwież rekord i przenieś swoje zmiany ponownie.',
-              orderId: incoming.id,
-              fields: conflicts,
-            });
-          }
-          candidate.updatedAt = new Date().toISOString();
-          mergedIncoming.push(candidate);
-        } else {
-          mergedIncoming.push(incoming);
-        }
-      }
-      const deleted = new Set(merge === true && Array.isArray(deletedIds) ? deletedIds.map((id: any) => String(id)) : []);
-      const doorOrdersToSave = serverDoorOrders.filter((ord: any) => !deleted.has(String(ord.id)));
-      mergedIncoming.forEach((incoming: any) => {
-        const index = doorOrdersToSave.findIndex((existing: any) => String(existing.id) === String(incoming.id));
-        if (index >= 0) doorOrdersToSave[index] = incoming;
-        else doorOrdersToSave.push(incoming);
-      });
 
-      writeJsonAtomically(doorsFile, doorOrdersToSave);
-      await auditLegacyMutation(req, 'DOOR_ORDERS_SAVED', 'door_order', mergedIncoming[0]?.id ?? null, {
-        upsertedCount: mergedIncoming.length,
-        deletedCount: deleted.size,
-      });
-      return res.json({ success: true, count: doorOrdersToSave.length, doorOrders: doorOrdersToSave, timestamp: Date.now() });
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+      const saved = await saveDoorOrders(
+        db,
+        {
+          doorOrders,
+          merge: merge === true,
+          deletedIds: Array.isArray(deletedIds) ? deletedIds.map((id: unknown) => String(id)) : [],
+          baseDoorOrders: Array.isArray(baseDoorOrders) ? baseDoorOrders : [],
+        },
+        req.authUser as AuthUser,
+        getClientIp(req),
+      );
+      return res.json({ success: true, count: saved.length, doorOrders: saved, timestamp: Date.now() });
     } catch (err) {
-      console.error('Error writing door orders file:', err);
+      if (err instanceof DoorOrderServiceError) {
+        return res.status(err.statusCode).json({ success: false, error: err.message, ...err.payload });
+      }
+      console.error('Error saving door orders:', err);
       return res.status(500).json({ success: false, error: 'Błąd zapisu zamówień drzwi na serwerze' });
     }
   });
 
-  // Door catalog
-  app.get('/api/door-catalog', deps.requireApiAuth, (_req, res) => {
+  // Door catalog — PostgreSQL configuration store.
+  app.get('/api/door-catalog', deps.requireApiAuth, async (_req, res) => {
     try {
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { doorCatalogFile } = resolveLegacyPaths();
-      const variants = readOrSeedJson<any[]>(doorCatalogFile, INITIAL_DOOR_CATALOG);
+      const loaded = await loadConfiguration(db, 'catalog.door', doorCatalogFile, INITIAL_DOOR_CATALOG);
+      const variants = Array.isArray(loaded.value) ? loaded.value : INITIAL_DOOR_CATALOG;
       return res.json({ success: true, variants, timestamp: Date.now() });
     } catch (err) {
       console.error('Error reading door hardware catalogue:', err);
@@ -548,21 +491,26 @@ export function registerLegacyBusinessRoutes(
         if (ids.has(item.id)) return res.status(400).json({ success: false, error: 'Każda kombinacja musi mieć unikalny identyfikator' });
         ids.add(item.id);
       }
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { doorCatalogFile } = resolveLegacyPaths();
-      writeJsonAtomically(doorCatalogFile, variants);
-      await auditLegacyMutation(req, 'DOOR_CATALOG_SAVED', 'door_catalog', null, { count: variants.length });
-      return res.json({ success: true, variants, timestamp: Date.now() });
+      await loadConfiguration(db, 'catalog.door', doorCatalogFile, INITIAL_DOOR_CATALOG);
+      const saved = await saveConfiguration(db, 'catalog.door', variants, req.authUser as AuthUser, getClientIp(req), 'DOOR_CATALOG_SAVED');
+      return res.json({ success: true, variants: saved, timestamp: Date.now() });
     } catch (err) {
       console.error('Error saving door hardware catalogue:', err);
       return res.status(500).json({ success: false, error: 'Błąd zapisu katalogu ślusarki' });
     }
   });
 
-  // SN catalog
-  app.get('/api/sn-catalog', deps.requireApiAuth, (_req, res) => {
+  // SN catalogue — PostgreSQL configuration store.
+  app.get('/api/sn-catalog', deps.requireApiAuth, async (_req, res) => {
     try {
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { snCatalogFile } = resolveLegacyPaths();
-      const parsed = readOrSeedJson<any>(snCatalogFile, INITIAL_SN_CATALOG);
+      const loaded = await loadConfiguration(db, 'catalog.sn', snCatalogFile, INITIAL_SN_CATALOG);
+      const parsed = loaded.value as any;
       const producers = Array.isArray(parsed?.producers)
         ? parsed.producers.filter((v: unknown) => typeof v === 'string')
         : INITIAL_SN_CATALOG.producers;
@@ -582,6 +530,8 @@ export function registerLegacyBusinessRoutes(
       const action = typeof req.body?.action === 'string' ? req.body.action : 'add';
       const producer = typeof req.body?.producer === 'string' ? req.body.producer.trim() : '';
       const model = typeof req.body?.model === 'string' ? req.body.model.trim() : '';
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { snCatalogFile } = resolveLegacyPaths();
 
       if (action === 'replaceCatalog') {
@@ -623,15 +573,16 @@ export function registerLegacyBusinessRoutes(
           producers: [...producers].sort((a: string, b: string) => a.localeCompare(b, 'pl', { sensitivity: 'base' })),
           modelsByProducer,
         };
-        writeJsonAtomically(snCatalogFile, catalog);
-        await auditLegacyMutation(req, 'SN_CATALOG_REPLACED', 'sn_catalog', null);
+        await loadConfiguration(db, 'catalog.sn', snCatalogFile, INITIAL_SN_CATALOG);
+        await saveConfiguration(db, 'catalog.sn', catalog, req.authUser as AuthUser, getClientIp(req), 'SN_CATALOG_REPLACED');
         return res.json({ success: true, ...catalog, timestamp: Date.now() });
       }
 
       if (!producer || producer.length > 120 || (model && model.length > 120)) {
         return res.status(400).json({ success: false, error: 'Podaj poprawną nazwę producenta i opcjonalnie modelu (maks. 120 znaków).' });
       }
-      const parsed = readOrSeedJson<any>(snCatalogFile, INITIAL_SN_CATALOG);
+      const loaded = await loadConfiguration(db, 'catalog.sn', snCatalogFile, INITIAL_SN_CATALOG);
+      const parsed = loaded.value as any;
       const catalog = {
         producers: Array.isArray(parsed?.producers)
           ? (parsed.producers.filter((v: unknown) => typeof v === 'string') as string[])
@@ -672,8 +623,7 @@ export function registerLegacyBusinessRoutes(
           ? Array.from(new Set(catalog.modelsByProducer[key].filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim())))
           : [];
       }
-      writeJsonAtomically(snCatalogFile, catalog);
-      await auditLegacyMutation(req, 'SN_CATALOG_UPDATED', 'sn_catalog', null, { action, producer, model });
+      await saveConfiguration(db, 'catalog.sn', catalog, req.authUser as AuthUser, getClientIp(req), 'SN_CATALOG_UPDATED');
       return res.json({ success: true, ...catalog, timestamp: Date.now() });
     } catch (err) {
       console.error('Error saving SN catalogue:', err);
@@ -681,11 +631,14 @@ export function registerLegacyBusinessRoutes(
     }
   });
 
-  // Order form dictionaries
-  app.get('/api/order-form-dictionaries', deps.requireApiAuth, (_req, res) => {
+  // Order form dictionaries — PostgreSQL configuration store.
+  app.get('/api/order-form-dictionaries', deps.requireApiAuth, async (_req, res) => {
     try {
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { orderFormDictionariesFile } = resolveLegacyPaths();
-      const parsed = readOrSeedJson<Record<string, string[]>>(orderFormDictionariesFile, {});
+      const loaded = await loadConfiguration<Record<string, string[]>>(db, 'forms.order.dictionaries', orderFormDictionariesFile, {});
+      const parsed = loaded.value;
       const dictionaries =
         parsed && typeof parsed === 'object' && !Array.isArray(parsed)
           ? { ...ORDER_FORM_DICTIONARY_DEFAULTS, ...parsed }
@@ -697,7 +650,7 @@ export function registerLegacyBusinessRoutes(
     }
   });
 
-  app.post('/api/order-form-dictionaries', deps.requireApiAuth, deps.requireItemPermission('OBUDOWA'), (req, res) => {
+  app.post('/api/order-form-dictionaries', deps.requireApiAuth, deps.requireItemPermission('OBUDOWA'), async (req: AuthenticatedRequest, res) => {
     try {
       const categoryKey = typeof req.body?.categoryKey === 'string' ? req.body.categoryKey : '';
       const values = req.body?.values;
@@ -708,15 +661,17 @@ export function registerLegacyBusinessRoutes(
       ) {
         return res.status(400).json({ success: false, error: 'Nieprawidłowe dane słownika formularza' });
       }
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { orderFormDictionariesFile } = resolveLegacyPaths();
-      const parsed = readOrSeedJson<Record<string, string[]>>(orderFormDictionariesFile, {});
-      const current = { ...ORDER_FORM_DICTIONARY_DEFAULTS, ...(parsed && typeof parsed === 'object' ? parsed : {}) };
+      const loaded = await loadConfiguration<Record<string, string[]>>(db, 'forms.order.dictionaries', orderFormDictionariesFile, {});
+      const current = { ...ORDER_FORM_DICTIONARY_DEFAULTS, ...(loaded.value && typeof loaded.value === 'object' ? loaded.value : {}) };
       const cleaned = values.map((v: string) => v.trim()).filter(Boolean);
       if (new Set(cleaned).size !== cleaned.length) {
         return res.status(400).json({ success: false, error: 'Wartości w słowniku nie mogą się powtarzać.' });
       }
       current[categoryKey] = cleaned;
-      writeJsonAtomically(orderFormDictionariesFile, current);
+      await saveConfiguration(db, 'forms.order.dictionaries', current, req.authUser as AuthUser, getClientIp(req), 'ORDER_FORM_DICTIONARY_UPDATED');
       return res.json({ success: true, values: current[categoryKey], timestamp: Date.now() });
     } catch (err) {
       console.error('Error saving order form dictionaries:', err);
@@ -740,8 +695,7 @@ export function registerLegacyBusinessRoutes(
     }
     return { additions: [] as string[], removed: [] as string[] };
   };
-  const readDocDicts = (filePath: string) => {
-    const stored = readOrSeedJson<Record<string, unknown>>(filePath, {});
+  const buildDocDicts = (stored: Record<string, unknown>) => {
     const result: Record<string, string[]> = {};
     for (const [key, defaults] of Object.entries(DOCUMENT_FORM_DICTIONARY_DEFAULTS)) {
       const state = readStoredDictState(stored, key);
@@ -756,20 +710,27 @@ export function registerLegacyBusinessRoutes(
         result[key].push(value);
       }
     }
-    return { stored, result };
+    return result;
+  };
+  const loadDocDicts = async (db: SqlExecutor, filePath: string) => {
+    const loaded = await loadConfiguration<Record<string, unknown>>(db, 'forms.document.dictionaries', filePath, {});
+    return { stored: loaded.value, result: buildDocDicts(loaded.value) };
   };
 
-  app.get('/api/document-form-dictionaries', deps.requireApiAuth, (_req, res) => {
+  app.get('/api/document-form-dictionaries', deps.requireApiAuth, async (_req, res) => {
     try {
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { documentFormDictionariesFile } = resolveLegacyPaths();
-      return res.json({ success: true, dictionaries: readDocDicts(documentFormDictionariesFile).result, timestamp: Date.now() });
+      const loaded = await loadDocDicts(db, documentFormDictionariesFile);
+      return res.json({ success: true, dictionaries: loaded.result, timestamp: Date.now() });
     } catch (err) {
       console.error('Error reading document-form dictionaries:', err);
       return res.status(500).json({ success: false, error: 'Błąd odczytu słowników kreatora dokumentów.' });
     }
   });
 
-  app.post('/api/document-form-dictionaries/:dictionaryKey', deps.requireApiAuth, deps.requireItemPermission('OBUDOWA'), (req, res) => {
+  app.post('/api/document-form-dictionaries/:dictionaryKey', deps.requireApiAuth, deps.requireItemPermission('OBUDOWA'), async (req: AuthenticatedRequest, res) => {
     try {
       const dictionaryKey = String(req.params?.dictionaryKey || '');
       const defaults = DOCUMENT_FORM_DICTIONARY_DEFAULTS[dictionaryKey];
@@ -778,8 +739,10 @@ export function registerLegacyBusinessRoutes(
       if (!value || value.length > 500 || /[\u000A\u000D\u0009]/.test(value)) {
         return res.status(400).json({ success: false, error: 'Nazwa pozycji musi mieć od 1 do 500 znaków.' });
       }
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { documentFormDictionariesFile } = resolveLegacyPaths();
-      const { stored, result } = readDocDicts(documentFormDictionariesFile);
+      const { stored, result } = await loadDocDicts(db, documentFormDictionariesFile);
       const state = readStoredDictState(stored, dictionaryKey);
       const normalized = normalizeDictionaryEntry(value);
       const current = result[dictionaryKey] || defaults;
@@ -791,15 +754,15 @@ export function registerLegacyBusinessRoutes(
       state.additions = state.additions.filter((e) => normalizeDictionaryEntry(e) !== normalized);
       if (!builtIn) state.additions.push(value);
       stored[dictionaryKey] = state;
-      writeJsonAtomically(documentFormDictionariesFile, stored);
-      return res.json({ success: true, dictionaries: readDocDicts(documentFormDictionariesFile).result, timestamp: Date.now() });
+      await saveConfiguration(db, 'forms.document.dictionaries', stored, req.authUser as AuthUser, getClientIp(req), 'DOCUMENT_FORM_DICTIONARY_UPDATED');
+      return res.json({ success: true, dictionaries: buildDocDicts(stored), timestamp: Date.now() });
     } catch (err) {
       console.error('Error saving document-form dictionary:', err);
       return res.status(500).json({ success: false, error: 'Błąd zapisu słownika kreatora dokumentów.' });
     }
   });
 
-  app.delete('/api/document-form-dictionaries/:dictionaryKey', deps.requireApiAuth, deps.requireItemPermission('OBUDOWA'), (req, res) => {
+  app.delete('/api/document-form-dictionaries/:dictionaryKey', deps.requireApiAuth, deps.requireItemPermission('OBUDOWA'), async (req: AuthenticatedRequest, res) => {
     try {
       const dictionaryKey = String(req.params?.dictionaryKey || '');
       const defaults = DOCUMENT_FORM_DICTIONARY_DEFAULTS[dictionaryKey];
@@ -808,8 +771,10 @@ export function registerLegacyBusinessRoutes(
       if (!value || value.length > 500 || /[\u000A\u000D\u0009]/.test(value)) {
         return res.status(400).json({ success: false, error: 'Nieprawidłowa nazwa pozycji do usunięcia (maksymalnie 500 znaków).' });
       }
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { documentFormDictionariesFile } = resolveLegacyPaths();
-      const { stored, result } = readDocDicts(documentFormDictionariesFile);
+      const { stored, result } = await loadDocDicts(db, documentFormDictionariesFile);
       const current = result[dictionaryKey] || defaults;
       const existing = current.find((e) => normalizeDictionaryEntry(e) === normalizeDictionaryEntry(value));
       if (!existing) return res.status(404).json({ success: false, error: 'Nie znaleziono tej pozycji w wybranym słowniku.' });
@@ -820,23 +785,26 @@ export function registerLegacyBusinessRoutes(
       state.removed = state.removed.filter((e) => normalizeDictionaryEntry(e) !== normalized);
       if (builtIn) state.removed.push(existing);
       stored[dictionaryKey] = state;
-      writeJsonAtomically(documentFormDictionariesFile, stored);
-      return res.json({ success: true, dictionaries: readDocDicts(documentFormDictionariesFile).result, timestamp: Date.now() });
+      await saveConfiguration(db, 'forms.document.dictionaries', stored, req.authUser as AuthUser, getClientIp(req), 'DOCUMENT_FORM_DICTIONARY_UPDATED');
+      return res.json({ success: true, dictionaries: buildDocDicts(stored), timestamp: Date.now() });
     } catch (err) {
       console.error('Error removing document-form dictionary entry:', err);
       return res.status(500).json({ success: false, error: 'Błąd usuwania pozycji ze słownika kreatora dokumentów.' });
     }
   });
 
-  // Document form templates
-  app.get('/api/document-form-templates/:templateKey', deps.requireApiAuth, (req, res) => {
+  // Document form templates — versioned payload kept in PostgreSQL.
+  app.get('/api/document-form-templates/:templateKey', deps.requireApiAuth, async (req, res) => {
     try {
       const templateKey = String(req.params?.templateKey || '');
       if (!ALLOWED_DOCUMENT_TEMPLATE_KEYS.has(templateKey)) {
         return res.status(404).json({ success: false, error: 'Nieznany typ wzorca dokumentu.' });
       }
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { documentFormTemplatesFile } = resolveLegacyPaths();
-      const store = readOrSeedJson<Record<string, any>>(documentFormTemplatesFile, {});
+      const loaded = await loadConfiguration<Record<string, any>>(db, 'documents.templates', documentFormTemplatesFile, {});
+      const store = loaded.value;
       const record = store[templateKey] && typeof store[templateKey] === 'object' ? store[templateKey] : null;
       const template = record?.active && typeof record.active === 'object' ? record.active : null;
       const versionEntries = [
@@ -895,8 +863,11 @@ export function registerLegacyBusinessRoutes(
       if (/<\s*(script|iframe|object|embed|svg|form)\b|\son[a-z]+\s*=|javascript\s*:/i.test(incoming.contentHtml)) {
         return res.status(400).json({ success: false, error: 'Treść wzorca zawiera niedozwolony kod. Usuń skrypty i atrybuty zdarzeń.' });
       }
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { documentFormTemplatesFile } = resolveLegacyPaths();
-      const store = readOrSeedJson<Record<string, any>>(documentFormTemplatesFile, {});
+      const loaded = await loadConfiguration<Record<string, any>>(db, 'documents.templates', documentFormTemplatesFile, {});
+      const store = loaded.value;
       const current = store[templateKey] && typeof store[templateKey] === 'object' ? store[templateKey] : { active: null, history: [] };
       const actor = req.authUser as AuthUser;
       const now = new Date().toISOString();
@@ -918,8 +889,7 @@ export function registerLegacyBusinessRoutes(
       }
       const history = historyCandidates.slice(0, 29);
       store[templateKey] = { active: published, history };
-      writeJsonAtomically(documentFormTemplatesFile, store);
-      await auditLegacyMutation(req, 'DOCUMENT_TEMPLATE_PUBLISHED', 'document_template', templateKey, { version: nextVersion });
+      await saveConfiguration(db, 'documents.templates', store, actor, getClientIp(req), 'DOCUMENT_TEMPLATE_PUBLISHED');
       return res.json({
         success: true,
         template: published,
@@ -936,21 +906,27 @@ export function registerLegacyBusinessRoutes(
     }
   });
 
-  // Enclosure sizes
-  app.get('/api/obudowa-variants', deps.requireApiAuth, (_req, res) => {
+  // Enclosure sizes — PostgreSQL configuration store.
+  app.get('/api/obudowa-variants', deps.requireApiAuth, async (_req, res) => {
     try {
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { obudowaVariantsFile } = resolveLegacyPaths();
-      const variants = readOrSeedJson<any[]>(obudowaVariantsFile, []);
-      return res.json({ success: true, variants: Array.isArray(variants) ? variants : [], timestamp: Date.now() });
+      const loaded = await loadConfiguration<any[]>(db, 'enclosure.variants', obudowaVariantsFile, []);
+      const variants = Array.isArray(loaded.value) ? loaded.value : [];
+      return res.json({ success: true, variants, timestamp: Date.now() });
     } catch (err) {
       console.error('Error reading shared enclosure sizes:', err);
       return res.status(500).json({ success: false, error: 'Błąd odczytu katalogu rozmiarów obudów' });
     }
   });
 
-  app.post('/api/obudowa-variants', deps.requireApiAuth, deps.requireItemPermission('OBUDOWA'), (req, res) => {
+  app.post('/api/obudowa-variants', deps.requireApiAuth, deps.requireItemPermission('OBUDOWA'), async (req: AuthenticatedRequest, res) => {
     try {
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
       const { obudowaVariantsFile } = resolveLegacyPaths();
+
       if (Array.isArray(req.body?.variants)) {
         const variants = req.body.variants;
         const ids = new Set<string>();
@@ -974,9 +950,11 @@ export function registerLegacyBusinessRoutes(
           if (ids.has(variant.id)) return res.status(400).json({ success: false, error: 'Identyfikatory wariantów obudów muszą być unikalne.' });
           ids.add(variant.id);
         }
-        writeJsonAtomically(obudowaVariantsFile, variants);
-        return res.json({ success: true, variants, timestamp: Date.now() });
+        await loadConfiguration(db, 'enclosure.variants', obudowaVariantsFile, []);
+        const saved = await saveConfiguration(db, 'enclosure.variants', variants, req.authUser as AuthUser, getClientIp(req), 'ENCLOSURE_VARIANTS_SAVED');
+        return res.json({ success: true, variants: saved, timestamp: Date.now() });
       }
+
       const incoming = req.body?.variant;
       const type = incoming?.type;
       const name = typeof incoming?.name === 'string' ? incoming.name.trim() : '';
@@ -996,7 +974,9 @@ export function registerLegacyBusinessRoutes(
       ) {
         return res.status(400).json({ success: false, error: 'Nieprawidłowe dane niestandardowego rozmiaru obudowy' });
       }
-      const variants = readOrSeedJson<any[]>(obudowaVariantsFile, []);
+
+      const loaded = await loadConfiguration<any[]>(db, 'enclosure.variants', obudowaVariantsFile, []);
+      const variants = Array.isArray(loaded.value) ? [...loaded.value] : [];
       const normalized = {
         ...incoming,
         id: String(incoming.id || `custom_${type.toLowerCase()}_${Date.now()}`),
@@ -1010,8 +990,8 @@ export function registerLegacyBusinessRoutes(
       const index = variants.findIndex((v: any) => v.type === type && String(v.name).toLocaleLowerCase() === name.toLocaleLowerCase());
       if (index >= 0) variants[index] = normalized;
       else variants.push(normalized);
-      writeJsonAtomically(obudowaVariantsFile, variants);
-      return res.json({ success: true, variants, timestamp: Date.now() });
+      const saved = await saveConfiguration(db, 'enclosure.variants', variants, req.authUser as AuthUser, getClientIp(req), 'ENCLOSURE_VARIANT_SAVED');
+      return res.json({ success: true, variants: saved, timestamp: Date.now() });
     } catch (err) {
       console.error('Error saving shared enclosure size:', err);
       return res.status(500).json({ success: false, error: 'Błąd zapisu katalogu rozmiarów obudów' });
@@ -1020,10 +1000,11 @@ export function registerLegacyBusinessRoutes(
 
   app.post('/api/reset-data', deps.requireApiAuth, deps.requireCapability('canResetDemo'), async (req: AuthenticatedRequest, res) => {
     try {
-      const { doorsFile } = resolveLegacyPaths();
-      writeJsonAtomically(doorsFile, INITIAL_DOOR_ORDERS);
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+      const doorOrders = await resetDoorOrdersToDefaults(db, req.authUser as AuthUser, getClientIp(req));
       await auditLegacyMutation(req, 'DEMO_DATA_RESET', 'system', 'legacy_2x');
-      return res.json({ success: true, orders: [], doorOrders: INITIAL_DOOR_ORDERS });
+      return res.json({ success: true, orders: [], doorOrders });
     } catch (err) {
       console.error('Error resetting demo data:', err);
       return res.status(500).json({ success: false, error: 'Błąd resetowania danych' });

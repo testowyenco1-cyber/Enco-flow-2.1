@@ -11,7 +11,8 @@ import {
   testRestoreBackup,
   verifyBackupIntegrity,
 } from '../storage/backupService.ts';
-import type { AuthenticatedRequest } from '../auth/authMiddleware.ts';
+import { getClientIp, type AuthenticatedRequest } from '../auth/authMiddleware.ts';
+import { recordAuditEvent } from '../audit/auditService.ts';
 
 export function registerSystemRoutes(
   app: Express,
@@ -22,6 +23,7 @@ export function registerSystemRoutes(
     migrationsDir?: string;
     requireApiAuth: any;
     requireAdmin: any;
+    requireCapability: (capability: 'canEditDepartureDate') => any;
   },
 ): void {
   // Publiczny, minimalny endpoint health — bez ujawniania wrażliwych ścieżek ani szczegółów konfiguracji.
@@ -37,6 +39,96 @@ export function registerSystemRoutes(
       timestamp: Date.now(),
     });
   });
+
+  const DEFAULT_CALENDAR_DAILY_LIMIT = 3;
+  const CALENDAR_DAILY_LIMIT_SETTING_KEY = 'calendar.daily_station_limit';
+
+  app.get('/api/calendar/settings', deps.requireApiAuth, async (_req, res) => {
+    const db = deps.getDb();
+    if (!db) {
+      return res.status(503).json({ success: false, error: 'Baza danych jest niedostępna.' });
+    }
+
+    try {
+      const result = await db.query<{ value: number | string }>(
+        'SELECT value FROM system_settings WHERE key = $1 LIMIT 1',
+        [CALENDAR_DAILY_LIMIT_SETTING_KEY],
+      );
+      const storedValue = result.rows[0]?.value;
+      const parsedValue = storedValue === undefined ? DEFAULT_CALENDAR_DAILY_LIMIT : Number(storedValue);
+      const dailyStationLimit = Number.isInteger(parsedValue) && parsedValue >= 1 && parsedValue <= 99
+        ? parsedValue
+        : DEFAULT_CALENDAR_DAILY_LIMIT;
+
+      return res.json({ success: true, dailyStationLimit });
+    } catch (err) {
+      console.error('Reading calendar settings failed:', err);
+      return res.status(500).json({ success: false, error: 'Nie udało się odczytać ustawień kalendarza.' });
+    }
+  });
+
+  app.put(
+    '/api/calendar/settings/daily-limit',
+    deps.requireApiAuth,
+    deps.requireCapability('canEditDepartureDate'),
+    async (req: AuthenticatedRequest, res) => {
+      const db = deps.getDb();
+      if (!db) {
+        return res.status(503).json({ success: false, error: 'Baza danych jest niedostępna.' });
+      }
+
+      const requestedLimit = req.body?.dailyStationLimit;
+      if (typeof requestedLimit !== 'number' || !Number.isInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > 99) {
+        return res.status(400).json({
+          success: false,
+          error: 'Limit stacji na dzień musi być liczbą całkowitą od 1 do 99.',
+        });
+      }
+
+      try {
+        let changed = false;
+        await db.transaction(async (tx) => {
+          const previousResult = await tx.query<{ value: number | string }>(
+            'SELECT value FROM system_settings WHERE key = $1 LIMIT 1',
+            [CALENDAR_DAILY_LIMIT_SETTING_KEY],
+          );
+          const previousValue = previousResult.rows[0]?.value;
+          const previousLimit = previousValue === undefined ? DEFAULT_CALENDAR_DAILY_LIMIT : Number(previousValue);
+
+          if (previousLimit === requestedLimit) return;
+
+          await tx.query(
+            `INSERT INTO system_settings (key, value, updated_by_user_id)
+             VALUES ($1, $2::jsonb, $3)
+             ON CONFLICT (key) DO UPDATE
+             SET value = EXCLUDED.value,
+                 updated_by_user_id = EXCLUDED.updated_by_user_id,
+                 updated_at = NOW()`,
+            [CALENDAR_DAILY_LIMIT_SETTING_KEY, JSON.stringify(requestedLimit), req.authUser?.id ?? null],
+          );
+
+          await recordAuditEvent(tx, {
+            actorUserId: req.authUser?.id ?? null,
+            actorUsername: req.authUser?.username || 'unknown',
+            actorDisplayName: req.authUser?.displayName || 'Użytkownik',
+            actionType: 'CALENDAR_DAILY_LIMIT_UPDATED',
+            entityType: 'system_setting',
+            entityId: CALENDAR_DAILY_LIMIT_SETTING_KEY,
+            beforeState: { dailyStationLimit: previousLimit },
+            afterState: { dailyStationLimit: requestedLimit },
+            metadata: { settingKey: CALENDAR_DAILY_LIMIT_SETTING_KEY },
+            ipAddress: getClientIp(req),
+          });
+          changed = true;
+        });
+
+        return res.json({ success: true, dailyStationLimit: requestedLimit, changed });
+      } catch (err) {
+        console.error('Updating calendar daily limit failed:', err);
+        return res.status(500).json({ success: false, error: 'Nie udało się zapisać limitu dziennego kalendarza.' });
+      }
+    },
+  );
 
   app.get('/api/admin/system/status', deps.requireApiAuth, deps.requireAdmin, async (_req, res) => {
     const health = deps.getHealth();

@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { getDepartureDateUrgency, type Order, type OrderItem } from '../src/types/enco';
+import { checkDoorOrderOverdue, getDepartureDateUrgency, getLocalDateISO, type Order, type OrderItem } from '../src/types/enco';
 import {
   createEnclosureDocumentData,
   getSmallElementRows,
@@ -32,6 +32,22 @@ const makeItem = (
   attachments: [],
   createdAt: '2026-09-01T08:00:00.000Z',
   updatedAt: '2026-09-01T08:00:00.000Z',
+});
+
+test('door-order overdue calculation uses the supplied current date', () => {
+  const referenceDate = new Date(2026, 11, 10, 15, 30, 0);
+  assert.equal(getLocalDateISO(referenceDate), '2026-12-10');
+  assert.deepEqual(checkDoorOrderOverdue('2026-12-09', undefined, referenceDate), {
+    isOverdue: true,
+    daysDiff: 1,
+    label: 'Przekroczony termin (1 dzień)',
+  });
+  assert.deepEqual(checkDoorOrderOverdue('2026-12-10', undefined, referenceDate), {
+    isOverdue: false,
+    daysDiff: 0,
+    label: 'Termin dzisiaj',
+  });
+  assert.equal(checkDoorOrderOverdue('2026-12-01', '2026-12-02', referenceDate).isOverdue, false);
 });
 
 const makeOrder = (items: OrderItem[]): Order => ({
@@ -235,7 +251,7 @@ test('document generator and legacy array tokens render structured tables', () =
 
   assert.match(localHtml, /Most SN z głowicami/);
   assert.match(localHtml, /Zaciski krzyżowe/);
-  assert.match(localHtml, /Kieszeń na schemat/);
+  assert.match(localHtml, /Kiesze(?:ń|nie) na schemat/);
   assert.match(localHtml, /Otwór do anteny/);
   assert.match(localHtml, /2 x/);
 
@@ -253,7 +269,7 @@ test('document generator and legacy array tokens render structured tables', () =
   assert.match(rendered, /Drzwi SN/);
   assert.match(rendered, /Most SN z głowicami/);
   assert.match(rendered, /Siatka wygradzająca na dachu/);
-  assert.match(rendered, /Kieszeń na schemat/);
+  assert.match(rendered, /Kiesze(?:ń|nie) na schemat/);
   assert.doesNotMatch(rendered, /<script/i);
   assert.doesNotMatch(rendered, /\{\{form\./);
 });
@@ -380,9 +396,9 @@ test('colour summary only displays the elements with an explicitly supplied colo
 
   const rendered = renderVersionedEnclosureTemplate(template, data, order);
 
-  assert.ok(rendered.includes('Kolor elewacji'));
+  assert.ok(rendered.includes('kolor elewacji: RAL 7035'));
   assert.match(rendered, /RAL 7035/);
-  assert.doesNotMatch(rendered, /Kolor dachu i ślusarki/);
+  assert.doesNotMatch(rendered, /kolor dachu i ślusarki/i);
 });
 
 test('enclosure colours default to RAL 1013 and shared roof/metalwork RAL 8014', () => {
@@ -405,9 +421,9 @@ test('enclosure colours default to RAL 1013 and shared roof/metalwork RAL 8014',
   };
   const rendered = renderVersionedEnclosureTemplate(template, data, order);
 
-  assert.match(rendered, /Kolor elewacji/);
+  assert.match(rendered, /kolor elewacji: RAL 1013/);
   assert.match(rendered, /RAL 1013/);
-  assert.match(rendered, /Kolor dachu i ślusarki/);
+  assert.match(rendered, /kolor dachu i ślusarki: RAL 8014/);
   assert.match(rendered, /RAL 8014/);
   assert.doesNotMatch(rendered, /<td>Ślusarka<\/td>|<td>Dach<\/td>|<td>Drzwi i kraty<\/td>/);
 });

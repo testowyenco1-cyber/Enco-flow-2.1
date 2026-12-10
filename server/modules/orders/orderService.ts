@@ -149,19 +149,39 @@ function mapAttachmentRow(row: OrderAttachmentRow): AttachmentRecord {
   };
 }
 
-export function readSnCatalogModels(paths: DataRootPaths | null): Record<string, string[]> {
-  if (!paths) return SN_MODELS_BY_PRODUCER;
-  const catalogPath = path.join(paths.dataRoot, 'legacy_2x', 'sn_catalog.json');
-  if (!fs.existsSync(catalogPath)) return SN_MODELS_BY_PRODUCER;
-  try {
-    const parsed = JSON.parse(fs.readFileSync(catalogPath, 'utf-8')) as {
-      modelsByProducer?: Record<string, string[]>;
-    };
-    if (parsed && parsed.modelsByProducer && typeof parsed.modelsByProducer === 'object') {
-      return parsed.modelsByProducer;
+export async function readSnCatalogModels(
+  db: SqlClient,
+  paths: DataRootPaths | null,
+): Promise<Record<string, string[]>> {
+  const stored = await db.query<{ value: { modelsByProducer?: Record<string, string[]> } | string }>(
+    'SELECT value FROM app_configurations WHERE config_key = $1 LIMIT 1',
+    ['catalog.sn'],
+  );
+  const configValue = stored.rows[0]?.value;
+  const parsed = typeof configValue === 'string'
+    ? JSON.parse(configValue) as { modelsByProducer?: Record<string, string[]> }
+    : configValue;
+
+  if (parsed?.modelsByProducer && typeof parsed.modelsByProducer === 'object') {
+    return parsed.modelsByProducer;
+  }
+
+  // Pre-import fallback: keep existing 2.x catalogue effective until the
+  // first catalogue API read initializes the PostgreSQL configuration row.
+  if (paths) {
+    const catalogPath = path.join(paths.dataRoot, 'legacy_2x', 'sn_catalog.json');
+    if (fs.existsSync(catalogPath)) {
+      try {
+        const legacy = JSON.parse(fs.readFileSync(catalogPath, 'utf-8')) as {
+          modelsByProducer?: Record<string, string[]>;
+        };
+        if (legacy?.modelsByProducer && typeof legacy.modelsByProducer === 'object') {
+          return legacy.modelsByProducer;
+        }
+      } catch {
+        // Ignore an invalid legacy snapshot and use the built-in catalogue.
+      }
     }
-  } catch {
-    // ignore corrupt legacy catalog and use built-in defaults
   }
   return SN_MODELS_BY_PRODUCER;
 }
@@ -907,7 +927,7 @@ export async function saveOrdersBatch(params: {
 }): Promise<OrderRecord[]> {
   const { db, paths, orders, merge, deletedIds, baseOrders, actor, ipAddress } = params;
   const profile = (await import('../../../shared/rbac/permissions.ts')).profileForAuthUser(actor);
-  const modelsByProducer = readSnCatalogModels(paths);
+  const modelsByProducer = await readSnCatalogModels(db, paths);
 
   if (deletedIds.length > 0 && !profile.canDeleteOrders) {
     throw new OrderServiceError(403, 'Twoje konto nie ma uprawnień do usuwania zleceń.');
@@ -1026,7 +1046,7 @@ export async function createSingleOrder(params: {
   if (!profile.canCreateOrders) {
     throw new OrderServiceError(403, 'Twoje konto nie ma uprawnień do tworzenia zleceń.');
   }
-  const modelsByProducer = readSnCatalogModels(paths);
+  const modelsByProducer = await readSnCatalogModels(db, paths);
 
   const now = new Date().toISOString();
   const rawOrder = {
@@ -1080,7 +1100,7 @@ export async function patchSingleOrder(params: {
 }): Promise<OrderRecord> {
   const { db, paths, orderId, patch, expectedVersion, actor, ipAddress } = params;
   const profile = (await import('../../../shared/rbac/permissions.ts')).profileForAuthUser(actor);
-  const modelsByProducer = readSnCatalogModels(paths);
+  const modelsByProducer = await readSnCatalogModels(db, paths);
 
   await db.transaction(async (tx) => {
     const existing = await getOrderById(tx, orderId);
@@ -1197,7 +1217,7 @@ export async function updateOrderStation(params: {
 }): Promise<OrderRecord> {
   const { db, paths, orderId, stationId, stationPatch, actor, ipAddress } = params;
   const profile = (await import('../../../shared/rbac/permissions.ts')).profileForAuthUser(actor);
-  const modelsByProducer = readSnCatalogModels(paths);
+  const modelsByProducer = await readSnCatalogModels(db, paths);
 
   await db.transaction(async (tx) => {
     const existing = await getOrderById(tx, orderId);
@@ -1306,7 +1326,7 @@ export async function patchSingleOrderItem(params: {
 }): Promise<OrderRecord> {
   const { db, paths, orderId, itemId, itemPatch, actor, ipAddress } = params;
   const profile = (await import('../../../shared/rbac/permissions.ts')).profileForAuthUser(actor);
-  const modelsByProducer = readSnCatalogModels(paths);
+  const modelsByProducer = await readSnCatalogModels(db, paths);
 
   await db.transaction(async (tx) => {
     const existing = await getOrderById(tx, orderId);

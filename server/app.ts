@@ -12,8 +12,13 @@ import { registerCustomerRoutes } from './modules/customers/customerRoutes.ts';
 import { importLegacyCustomersIfEmpty } from './modules/customers/customerService.ts';
 import { registerOrderRoutes } from './modules/orders/orderRoutes.ts';
 import { importLegacyOrdersIfEmpty } from './modules/orders/orderService.ts';
+import { importLegacyTasksIfEmpty } from './modules/tasks/taskService.ts';
+import { importLegacySnSwitchgearIfEmpty } from './modules/snSwitchgear/snSwitchgearService.ts';
+import { importLegacyDoorOrdersIfEmpty } from './modules/doorOrders/doorOrderService.ts';
 import { registerFileRoutes } from './modules/files/fileRoutes.ts';
 import { registerLegacyBusinessRoutes } from './modules/legacy/legacyRoutes.ts';
+import { registerNotificationRoutes } from './modules/notifications/notificationRoutes.ts';
+import { registerBomRoutes } from './modules/bom/bomRoutes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -31,6 +36,9 @@ export async function createConfiguredApp(
     legacyUsersImportPath?: string;
     legacyCustomersImportPath?: string;
     legacyOrdersImportPath?: string;
+    legacyTasksImportPath?: string;
+    legacySnSwitchgearImportPath?: string;
+    legacyDoorOrdersImportPath?: string;
   } = {},
 ): Promise<ConfiguredAppRuntime> {
   const startup = await initializeAndValidateEnvironment({
@@ -63,6 +71,18 @@ export async function createConfiguredApp(
       startup.executor,
       options.legacyOrdersImportPath ?? path.join(legacyDir, 'orders.json'),
       startup.paths,
+    );
+    await importLegacyTasksIfEmpty(
+      startup.executor,
+      options.legacyTasksImportPath ?? path.join(legacyDir, 'tasks.json'),
+    );
+    await importLegacySnSwitchgearIfEmpty(
+      startup.executor,
+      options.legacySnSwitchgearImportPath ?? path.join(legacyDir, 'sn_switchgear.json'),
+    );
+    await importLegacyDoorOrdersIfEmpty(
+      startup.executor,
+      options.legacyDoorOrdersImportPath ?? path.join(legacyDir, 'door_orders.json'),
     );
   }
 
@@ -98,6 +118,18 @@ export async function createConfiguredApp(
     migrationsDir: options.migrationsDir,
     requireApiAuth: authMiddleware.requireApiAuth,
     requireAdmin: authMiddleware.requireAdmin,
+    requireCapability: authMiddleware.requireCapability,
+  });
+
+  registerNotificationRoutes(app, {
+    getDb,
+    requireApiAuth: authMiddleware.requireApiAuth,
+  });
+
+  registerBomRoutes(app, {
+    getDb,
+    requireApiAuth: authMiddleware.requireApiAuth,
+    requireCapability: authMiddleware.requireCapability,
   });
 
   registerAuthRoutes(app, {

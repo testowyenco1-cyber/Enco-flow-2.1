@@ -182,6 +182,39 @@ test('Domain: validateItemForReady, sectionsAN round-trip, multi-station sync, a
   assert.equal(rows[0].col9NrNN, 'NN-9988');
   assert.equal(rows[0].col12CpzSzkKpl, '2 kpl');
   assert.equal(rows[0].col15KombajnInne, 'Zabezpieczenie MiCOM');
+
+  // Multi-station schedule statuses must reflect every station, not only the first.
+  const firstStationForMulti = {
+    ...resynced.stations![0],
+    items: resynced.stations![0].items.map((item) =>
+      item.type === 'ROZDZIELNICA_SN' ? { ...item, status: 'READY' as const } : item,
+    ),
+  };
+  const secondStationId = 'ord_domain_1_st_2';
+  const secondStationForMulti = {
+    ...firstStationForMulti,
+    id: secondStationId,
+    positionIndex: 1,
+    stationCode: 'ST-2',
+    stationName: 'Druga stacja',
+    stationType: 'NZ' as const,
+    stationSize: 'NZ 210/290',
+    items: firstStationForMulti.items.map((item) => ({
+      ...item,
+      id: `st2_${item.id}`,
+      stationId: secondStationId,
+      details: { ...item.details },
+      status: item.type === 'ROZDZIELNICA_SN' ? 'NOT_ORDERED' as const : item.status,
+    })),
+  };
+  const multiStationOrder = synchronizeOrderStationsAndItems({
+    ...resynced,
+    stations: [firstStationForMulti, secondStationForMulti],
+    items: firstStationForMulti.items,
+  });
+  const multiStationRow = buildMaterialScheduleRows([multiStationOrder], [])[0];
+  assert.equal(multiStationRow.stationCount, 2);
+  assert.equal(multiStationRow.col5SNStatus, 'NOT_ORDERED');
 });
 
 test('Customers, legacy one-time import without dual writes, and contact deletion snapshot safety', async (t) => {
@@ -319,6 +352,69 @@ test('Multi-station ZL CRUD, READY HTTP 400 validation, tasks PG lookup, files o
 
   const adminCookie = await bootstrapAdmin(srv.baseUrl);
 
+  // Door orders are persisted in PostgreSQL and retain field-level concurrent edit protection.
+  const doorReadRes = await fetch(`${srv.baseUrl}/api/door-orders`, {
+    headers: { Cookie: adminCookie },
+  });
+  assert.equal(doorReadRes.status, 200);
+  const doorReadBody = (await doorReadRes.json()) as { doorOrders: any[] };
+  assert.equal(doorReadBody.doorOrders.length, 4);
+  const originalDoorOrder = doorReadBody.doorOrders.find((order) => order.id === 'door_ord_1');
+  assert.ok(originalDoorOrder);
+
+  const changedDoorOrder = {
+    ...originalDoorOrder,
+    uwagi: 'Testowo zaktualizowano uwagi w PostgreSQL',
+    updatedAt: new Date().toISOString(),
+  };
+  const doorSaveRes = await fetch(`${srv.baseUrl}/api/door-orders`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({
+      doorOrders: [changedDoorOrder],
+      baseDoorOrders: [originalDoorOrder],
+      deletedIds: [],
+      merge: true,
+    }),
+  });
+  assert.equal(doorSaveRes.status, 200);
+
+  const staleDoorEdit = {
+    ...originalDoorOrder,
+    uwagi: 'Inna zmiana wprowadzona na nieaktualnej wersji',
+    updatedAt: new Date(Date.now() + 1000).toISOString(),
+  };
+  const conflictDoorRes = await fetch(`${srv.baseUrl}/api/door-orders`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({
+      doorOrders: [staleDoorEdit],
+      baseDoorOrders: [originalDoorOrder],
+      deletedIds: [],
+      merge: true,
+    }),
+  });
+  assert.equal(conflictDoorRes.status, 409);
+  const conflictDoorBody = (await conflictDoorRes.json()) as { conflict: boolean; fields: string[] };
+  assert.equal(conflictDoorBody.conflict, true);
+  assert.ok(conflictDoorBody.fields.some((field) => field.includes('uwagi')));
+
+  const deleteDoorRes = await fetch(`${srv.baseUrl}/api/door-orders`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({ doorOrders: [], baseDoorOrders: [], deletedIds: ['door_ord_4'], merge: true }),
+  });
+  assert.equal(deleteDoorRes.status, 200);
+  assert.equal((await deleteDoorRes.json() as { count: number }).count, 3);
+
+  const resetDoorRes = await fetch(`${srv.baseUrl}/api/reset-data`, {
+    method: 'POST',
+    headers: { Cookie: adminCookie },
+  });
+  assert.equal(resetDoorRes.status, 200);
+  const resetDoorBody = (await resetDoorRes.json()) as { doorOrders: any[] };
+  assert.equal(resetDoorBody.doorOrders.length, 4);
+
   // Create a 'plochocinska' department user for folder RBAC test
   const createPlochRes = await fetch(`${srv.baseUrl}/api/admin/users`, {
     method: 'POST',
@@ -341,6 +437,27 @@ test('Multi-station ZL CRUD, READY HTTP 400 validation, tasks PG lookup, files o
   assert.equal(plochLoginRes.status, 200);
   const plochCookie = extractSessionCookie(plochLoginRes);
 
+  // Create a technical department user to verify department-scoped notifications.
+  const createTechRes = await fetch(`${srv.baseUrl}/api/admin/users`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({
+      username: 'jan.tech',
+      displayName: 'Jan Techniczny',
+      password: 'TechPassword#2026',
+      departments: ['techniczny'],
+      isAdmin: false,
+    }),
+  });
+  assert.equal(createTechRes.status, 201);
+  const techLoginRes = await fetch(`${srv.baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'jan.tech', password: 'TechPassword#2026' }),
+  });
+  assert.equal(techLoginRes.status, 200);
+  const techCookie = extractSessionCookie(techLoginRes);
+
   // 1. Create single order in PostgreSQL
   const createOrdRes = await fetch(`${srv.baseUrl}/api/orders/create`, {
     method: 'POST',
@@ -359,6 +476,60 @@ test('Multi-station ZL CRUD, READY HTTP 400 validation, tasks PG lookup, files o
   assert.equal(createOrdRes.status, 201);
   const createdBody = (await createOrdRes.json()) as { order: any };
   assert.equal(createdBody.order.stations.length, 1);
+
+  // 1a. SN warehouse reads and writes the shared PostgreSQL inventory.
+  const initialSnRes = await fetch(`${srv.baseUrl}/api/sn-switchgear`, {
+    headers: { Cookie: adminCookie },
+  });
+  assert.equal(initialSnRes.status, 200);
+  const initialSnBody = (await initialSnRes.json()) as { records: any[] };
+  assert.equal(initialSnBody.records.length, 7, 'Fresh installation should load the established SN seed records');
+
+  const newSnRecord = {
+    id: 'sn_api_001',
+    type: 'SIEMENS',
+    category: 'TO_DELIVER',
+    rodzaj: '8DJH blue GIS RRR',
+    ilosc: 2,
+    terminDostawy: '2026-12-24',
+    dostarczono: false,
+    nrZamowienia: 'ZD/900/2026',
+    projekt: 'ZL 202/2026 — Farma Wiatrowa Poznań',
+    linkedOrderId: 'ord_multi_1',
+    lokalizacja: 'PYSKOWICE',
+  };
+  const saveSnRes = await fetch(`${srv.baseUrl}/api/sn-switchgear`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({ records: [newSnRecord], deletedIds: ['sn_rm_001'] }),
+  });
+  assert.equal(saveSnRes.status, 200);
+  const saveSnBody = (await saveSnRes.json()) as { records: any[] };
+  assert.equal(saveSnBody.records.length, 7);
+  assert.ok(saveSnBody.records.some((record) => record.id === 'sn_api_001'));
+  assert.ok(!saveSnBody.records.some((record) => record.id === 'sn_rm_001'));
+
+  const updatedSnRecord = {
+    ...newSnRecord,
+    category: 'DELIVERED',
+    terminDostawy: '2026-12-11',
+    dostarczono: true,
+  };
+  const updateSnRes = await fetch(`${srv.baseUrl}/api/sn-switchgear`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({ records: [updatedSnRecord], deletedIds: [] }),
+  });
+  assert.equal(updateSnRes.status, 200);
+  const finalSnRes = await fetch(`${srv.baseUrl}/api/sn-switchgear`, {
+    headers: { Cookie: adminCookie },
+  });
+  assert.equal(finalSnRes.status, 200);
+  const finalSnBody = (await finalSnRes.json()) as { records: any[] };
+  const savedSnRecord = finalSnBody.records.find((record) => record.id === 'sn_api_001');
+  assert.equal(savedSnRecord?.category, 'DELIVERED');
+  assert.equal(savedSnRecord?.dostarczono, true);
+  assert.equal(savedSnRecord?.linkedOrderId, 'ord_multi_1');
 
   // 2. Add a second station (ST-2) to the same ZL
   const addStRes = await fetch(`${srv.baseUrl}/api/orders/ord_multi_1/stations`, {
@@ -390,6 +561,160 @@ test('Multi-station ZL CRUD, READY HTTP 400 validation, tasks PG lookup, files o
     putStBody.order.stations.find((s: any) => s.id === station2Id)?.stationName,
     'Stacja abonencka Wschód — Zmieniona',
   );
+
+  // 2a. Logistics reserves a warehouse unit for the exact station.
+  const logisticsUserRes = await fetch(`${srv.baseUrl}/api/admin/users`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({
+      username: 'logistics.alloc',
+      displayName: 'Logistyka Alokacje',
+      password: 'LogisticsAlloc#2026',
+      departments: ['logistyka'],
+      isAdmin: false,
+    }),
+  });
+  assert.equal(logisticsUserRes.status, 201);
+  const pyskowiceUserRes = await fetch(`${srv.baseUrl}/api/admin/users`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({
+      username: 'pyskowice.alloc',
+      displayName: 'Pyskowice Alokacje',
+      password: 'PyskowiceAlloc#2026',
+      departments: ['pyskowice'],
+      isAdmin: false,
+    }),
+  });
+  assert.equal(pyskowiceUserRes.status, 201);
+
+  const logisticsLogin = await fetch(`${srv.baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'logistics.alloc', password: 'LogisticsAlloc#2026' }),
+  });
+  assert.equal(logisticsLogin.status, 200);
+  const logisticsCookie = extractSessionCookie(logisticsLogin);
+  const pyskowiceLogin = await fetch(`${srv.baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'pyskowice.alloc', password: 'PyskowiceAlloc#2026' }),
+  });
+  assert.equal(pyskowiceLogin.status, 200);
+  const pyskowiceCookie = extractSessionCookie(pyskowiceLogin);
+
+  const warehouseRecord = {
+    id: 'sn_api_warehouse_1',
+    type: 'SIEMENS',
+    category: 'WAREHOUSE',
+    rodzaj: '8DJH blue GIS RRR — wolna sztuka',
+    ilosc: 2,
+    terminDostawy: '',
+    dostarczono: true,
+    nrZamowienia: 'ZD/901/2026',
+    projekt: 'Magazyn Pyskowice',
+    lokalizacja: 'PYSKOWICE',
+  };
+  const saveWarehouseRes = await fetch(`${srv.baseUrl}/api/sn-switchgear`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: logisticsCookie },
+    body: JSON.stringify({ records: [warehouseRecord], deletedIds: [] }),
+  });
+  assert.equal(saveWarehouseRes.status, 200);
+
+  const reserveRes = await fetch(`${srv.baseUrl}/api/sn-switchgear/allocations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: logisticsCookie },
+    body: JSON.stringify({
+      inventoryId: warehouseRecord.id,
+      orderId: 'ord_multi_1',
+      stationId: station2Id,
+      quantity: 1,
+      notes: 'Rezerwacja dla ST-2',
+    }),
+  });
+  assert.equal(reserveRes.status, 201);
+  const reserveBody = (await reserveRes.json()) as { allocation: any };
+  assert.equal(reserveBody.allocation.status, 'RESERVED');
+  assert.equal(reserveBody.allocation.stationCode, 'ST-2');
+  const allocationId = reserveBody.allocation.id;
+
+  const availabilityAfterReserve = await fetch(`${srv.baseUrl}/api/sn-switchgear/availability`, {
+    headers: { Cookie: logisticsCookie },
+  });
+  assert.equal(availabilityAfterReserve.status, 200);
+  const availabilityPayload = (await availabilityAfterReserve.json()) as { availability: any[] };
+  const reservedAvailability = availabilityPayload.availability.find((entry) => entry.inventoryId === warehouseRecord.id);
+  assert.equal(reservedAvailability?.totalQuantity, 2);
+  assert.equal(reservedAvailability?.allocatedQuantity, 1);
+  assert.equal(reservedAvailability?.availableQuantity, 1);
+
+  const oversubscribeRes = await fetch(`${srv.baseUrl}/api/sn-switchgear/allocations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: logisticsCookie },
+    body: JSON.stringify({
+      inventoryId: warehouseRecord.id,
+      orderId: 'ord_multi_1',
+      stationId: station2Id,
+      quantity: 2,
+    }),
+  });
+  assert.equal(oversubscribeRes.status, 409);
+
+  const wrongSendRes = await fetch(`${srv.baseUrl}/api/sn-switchgear/allocations/${encodeURIComponent(allocationId)}/status`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: pyskowiceCookie },
+    body: JSON.stringify({ status: 'SENT_TO_PYSKOWICE' }),
+  });
+  assert.equal(wrongSendRes.status, 403);
+
+  const sentRes = await fetch(`${srv.baseUrl}/api/sn-switchgear/allocations/${encodeURIComponent(allocationId)}/status`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: logisticsCookie },
+    body: JSON.stringify({ status: 'SENT_TO_PYSKOWICE' }),
+  });
+  assert.equal(sentRes.status, 200);
+
+  const wrongReceiveRes = await fetch(`${srv.baseUrl}/api/sn-switchgear/allocations/${encodeURIComponent(allocationId)}/status`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: logisticsCookie },
+    body: JSON.stringify({ status: 'RECEIVED_PYSKOWICE' }),
+  });
+  assert.equal(wrongReceiveRes.status, 403);
+
+  const receivedRes = await fetch(`${srv.baseUrl}/api/sn-switchgear/allocations/${encodeURIComponent(allocationId)}/status`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: pyskowiceCookie },
+    body: JSON.stringify({ status: 'RECEIVED_PYSKOWICE', notes: 'Przyjęto na magazyn Pyskowice' }),
+  });
+  assert.equal(receivedRes.status, 200);
+  const installedRes = await fetch(`${srv.baseUrl}/api/sn-switchgear/allocations/${encodeURIComponent(allocationId)}/status`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: pyskowiceCookie },
+    body: JSON.stringify({ status: 'INSTALLED' }),
+  });
+  assert.equal(installedRes.status, 200);
+  const demountedRes = await fetch(`${srv.baseUrl}/api/sn-switchgear/allocations/${encodeURIComponent(allocationId)}/status`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: pyskowiceCookie },
+    body: JSON.stringify({ status: 'DEMOUNTED', notes: 'Demontaż — wróciła do magazynu' }),
+  });
+  assert.equal(demountedRes.status, 200);
+
+  const availabilityAfterDemount = await fetch(`${srv.baseUrl}/api/sn-switchgear/availability`, {
+    headers: { Cookie: logisticsCookie },
+  });
+  const returnedAvailability = (await availabilityAfterDemount.json() as { availability: any[] }).availability
+    .find((entry) => entry.inventoryId === warehouseRecord.id);
+  assert.equal(returnedAvailability?.allocatedQuantity, 0);
+  assert.equal(returnedAvailability?.availableQuantity, 2);
+
+  const deleteAllocatedHistoryRes = await fetch(`${srv.baseUrl}/api/sn-switchgear`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: logisticsCookie },
+    body: JSON.stringify({ records: [], deletedIds: [warehouseRecord.id] }),
+  });
+  assert.equal(deleteAllocatedHistoryRes.status, 409);
 
   // 3. Server-side READY validation rejects incomplete MOST item with HTTP 400
   const mostItem = addStBody.station.items.find((it: any) => it.type === 'MOST');
@@ -443,36 +768,149 @@ test('Multi-station ZL CRUD, READY HTTP 400 validation, tasks PG lookup, files o
   assert.equal(taskRes.status, 201);
   const taskBody = (await taskRes.json()) as { task: any };
   assert.equal(taskBody.task.orderNumber, 'ZL 202/2026');
+  assert.equal(taskBody.task.status, 'todo');
+
+  const technicalNotificationsRes = await fetch(`${srv.baseUrl}/api/notifications`, {
+    headers: { Cookie: techCookie },
+  });
+  assert.equal(technicalNotificationsRes.status, 200);
+  const technicalNotifications = (await technicalNotificationsRes.json()) as { notifications: any[]; unreadCount: number };
+  assert.equal(technicalNotifications.unreadCount, 1);
+  assert.equal(technicalNotifications.notifications[0]?.notificationType, 'TASK_ASSIGNED');
+  assert.equal(technicalNotifications.notifications[0]?.taskId, taskBody.task.id);
+
+  const unrelatedNotificationsRes = await fetch(`${srv.baseUrl}/api/notifications`, {
+    headers: { Cookie: plochCookie },
+  });
+  assert.equal(unrelatedNotificationsRes.status, 200);
+  const unrelatedNotifications = (await unrelatedNotificationsRes.json()) as { notifications: any[]; unreadCount: number };
+  assert.equal(unrelatedNotifications.unreadCount, 0, 'Notifications for the technical department must not leak to Płochocińska');
+
+  const assignedNotificationId = technicalNotifications.notifications[0].id;
+  const markAssignedReadRes = await fetch(`${srv.baseUrl}/api/notifications/${encodeURIComponent(assignedNotificationId)}/read`, {
+    method: 'PATCH',
+    headers: { Cookie: techCookie },
+  });
+  assert.equal(markAssignedReadRes.status, 200);
+
+  const taskListRes = await fetch(`${srv.baseUrl}/api/tasks`, {
+    headers: { Cookie: adminCookie },
+  });
+  assert.equal(taskListRes.status, 200);
+  const taskListBody = (await taskListRes.json()) as { tasks: any[] };
+  assert.ok(taskListBody.tasks.some((task) => task.id === taskBody.task.id));
+
+  const notificationStreamRes = await fetch(`${srv.baseUrl}/api/notifications/stream`, {
+    headers: { Cookie: adminCookie },
+  });
+  assert.equal(notificationStreamRes.status, 200);
+  assert.ok(notificationStreamRes.body, 'The authenticated notification stream should stay open');
+  const notificationReader = notificationStreamRes.body!.getReader();
+  const streamDecoder = new TextDecoder();
+  const readyEvent = await notificationReader.read();
+  assert.match(streamDecoder.decode(readyEvent.value), /event: ready/);
+  const nextLiveNotification = notificationReader.read();
+
+  const taskStatusRes = await fetch(`${srv.baseUrl}/api/tasks/${encodeURIComponent(taskBody.task.id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({ status: 'in_progress' }),
+  });
+  assert.equal(taskStatusRes.status, 200);
+  const updatedTaskBody = (await taskStatusRes.json()) as { task: any };
+  assert.equal(updatedTaskBody.task.status, 'in_progress');
+
+  const liveNotificationChunk = await nextLiveNotification;
+  assert.ok(!liveNotificationChunk.done, 'SSE should emit a notification without reconnecting');
+  const liveNotificationText = streamDecoder.decode(liveNotificationChunk.value);
+  assert.match(liveNotificationText, /event: notification/);
+  assert.match(liveNotificationText, /TASK_STATUS_CHANGED/);
+  assert.match(liveNotificationText, new RegExp(taskBody.task.id));
+  await notificationReader.cancel();
+
+  const technicalStatusNotificationsRes = await fetch(`${srv.baseUrl}/api/notifications`, {
+    headers: { Cookie: techCookie },
+  });
+  assert.equal(technicalStatusNotificationsRes.status, 200);
+  const technicalStatusNotifications = (await technicalStatusNotificationsRes.json()) as { notifications: any[]; unreadCount: number };
+  assert.equal(technicalStatusNotifications.unreadCount, 1);
+  assert.equal(technicalStatusNotifications.notifications[0]?.notificationType, 'TASK_STATUS_CHANGED');
+
+  const readAllNotificationsRes = await fetch(`${srv.baseUrl}/api/notifications/read-all`, {
+    method: 'POST',
+    headers: { Cookie: techCookie },
+  });
+  assert.equal(readAllNotificationsRes.status, 200);
+  assert.equal((await readAllNotificationsRes.json() as { changedCount: number }).changedCount, 1);
+
+  const noUnreadNotificationsRes = await fetch(`${srv.baseUrl}/api/notifications`, {
+    headers: { Cookie: techCookie },
+  });
+  assert.equal((await noUnreadNotificationsRes.json() as { unreadCount: number }).unreadCount, 0);
+
+  const taskListAfterUpdate = await fetch(`${srv.baseUrl}/api/tasks`, {
+    headers: { Cookie: adminCookie },
+  });
+  assert.equal(taskListAfterUpdate.status, 200);
+  const taskListAfterUpdateBody = (await taskListAfterUpdate.json()) as { tasks: any[] };
+  assert.equal(taskListAfterUpdateBody.tasks.find((task) => task.id === taskBody.task.id)?.status, 'in_progress');
 
   // 5. File upload bound to orderId + stationId + itemId, RBAC 403 on unauthorized folder, rename survival
   const sampleBytes = Buffer.from('PDF_BINARY_DATA_ENCO_ETAP2', 'utf-8');
-  const uploadForbiddenRes = await fetch(`${srv.baseUrl}/api/files/upload`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: plochCookie },
-    body: JSON.stringify({
-      orderId: 'ord_multi_1',
-      folderKey: '03_Rozdzielnica_SN',
-      fileName: 'forbidden.pdf',
-      base64Data: sampleBytes.toString('base64'),
-    }),
-  });
+  const forbiddenForm = new FormData();
+  forbiddenForm.append('orderId', 'ord_multi_1');
+  forbiddenForm.append('folderKey', '03_Rozdzielnica_SN');
+  forbiddenForm.append('file', new Blob([new Uint8Array(sampleBytes)], { type: 'application/pdf' }), 'forbidden.pdf');
+  const uploadForbiddenRes = await fetch(
+    `${srv.baseUrl}/api/files/upload?folderKey=03_Rozdzielnica_SN`,
+    {
+      method: 'POST',
+      headers: { Cookie: plochCookie },
+      body: forbiddenForm,
+    },
+  );
   assert.equal(uploadForbiddenRes.status, 403);
 
-  const uploadRes = await fetch(`${srv.baseUrl}/api/files/upload`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
-    body: JSON.stringify({
-      orderId: 'ord_multi_1',
-      stationId: station2Id,
-      itemId: mostItem.id,
-      folderKey: '05_Mosty_i_Szynoprzewody',
-      fileName: 'most_st2.pdf',
-      base64Data: `data:application/pdf;base64,${sampleBytes.toString('base64')}`,
-    }),
-  });
-  assert.equal(uploadRes.status, 200);
+  const uploadForm = new FormData();
+  uploadForm.append('orderId', 'ord_multi_1');
+  uploadForm.append('stationId', station2Id);
+  uploadForm.append('itemId', mostItem.id);
+  uploadForm.append('folderKey', '05_Mosty_i_Szynoprzewody');
+  uploadForm.append('file', new Blob([new Uint8Array(sampleBytes)], { type: 'application/pdf' }), 'most_st2.pdf');
+
+  const uploadRes = await fetch(
+    `${srv.baseUrl}/api/files/upload?folderKey=05_Mosty_i_Szynoprzewody`,
+    {
+      method: 'POST',
+      headers: { Cookie: adminCookie },
+      body: uploadForm,
+    },
+  );
+  assert.equal(uploadRes.status, 201);
   const uploadBody = (await uploadRes.json()) as { attachment: any };
   assert.ok(uploadBody.attachment.diskPath.startsWith('files/orders/ord_multi_1/'));
+  assert.equal(uploadBody.attachment.sizeBytes, sampleBytes.length);
+  assert.match(uploadBody.attachment.sha256, /^[a-f0-9]{64}$/);
+
+  // A duplicate name must be rejected without deleting or replacing the existing file.
+  const duplicateForm = new FormData();
+  duplicateForm.append('orderId', 'ord_multi_1');
+  duplicateForm.append('stationId', station2Id);
+  duplicateForm.append('itemId', mostItem.id);
+  duplicateForm.append('folderKey', '05_Mosty_i_Szynoprzewody');
+  duplicateForm.append('file', new Blob([new Uint8Array(Buffer.from('SHOULD_NOT_REPLACE'))], { type: 'application/pdf' }), 'most_st2.pdf');
+  const duplicateUploadRes = await fetch(
+    `${srv.baseUrl}/api/files/upload?folderKey=05_Mosty_i_Szynoprzewody`,
+    { method: 'POST', headers: { Cookie: adminCookie }, body: duplicateForm },
+  );
+  assert.equal(duplicateUploadRes.status, 409);
+
+  const preservedDownload = await fetch(
+    `${srv.baseUrl}/api/files/download?id=${encodeURIComponent(uploadBody.attachment.id)}`,
+    { headers: { Cookie: adminCookie } },
+  );
+  assert.equal(preservedDownload.status, 200);
+  assert.equal(await preservedDownload.text(), 'PDF_BINARY_DATA_ENCO_ETAP2');
 
   // Rename orderNumber -> file stored by orderId remains accessible and downloadable!
   const renameRes = await fetch(`${srv.baseUrl}/api/orders/ord_multi_1`, {
