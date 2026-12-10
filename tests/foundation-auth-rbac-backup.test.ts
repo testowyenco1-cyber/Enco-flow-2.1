@@ -383,6 +383,67 @@ test('Backup creation, SHA-256 tamper detection, isolated sandbox test-restore, 
   });
   assert.equal(createRes.status, 201);
 
+  // Seed representative data from every table added after the initial backup implementation.
+  const backupActorRes = await db.query<{ id: string }>(
+    `SELECT id FROM users WHERE username = 'critical.user' LIMIT 1`,
+  );
+  const backupActorId = backupActorRes.rows[0]?.id;
+  assert.ok(backupActorId);
+
+  await db.query(
+    `INSERT INTO orders (id, order_number, client, project_name, created_by_user_id, updated_by_user_id)
+     VALUES ($1, $2, $3, $4, $5, $5)`,
+    ['backup_order_1', 'ZL/BKP/1', 'ENCO', 'Backup test station', backupActorId],
+  );
+  await db.query(
+    `INSERT INTO order_stations (id, order_id, station_code, station_name, station_type, station_size)
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    ['backup_station_1', 'backup_order_1', 'ST-1', 'Stacja backupowa', 'NZ', 'NZ 210/290'],
+  );
+  await db.query(
+    `INSERT INTO order_tasks (
+       id, order_id, order_number_snapshot, project_name_snapshot, client_snapshot,
+       description, assignee_type, assignee_department, assignee_name, due_date,
+       status, created_by_user_id, created_by_name
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+    [
+      'backup_task_1', 'backup_order_1', 'ZL/BKP/1', 'Backup test station', 'ENCO',
+      'Test kopii zadania', 'department', 'techniczny', 'Dział Techniczny',
+      '2026-12-31', 'in_progress', backupActorId, 'Critical User',
+    ],
+  );
+  await db.query(
+    `INSERT INTO sn_switchgear_inventory (
+       id, position_index, type, category, rodzaj, ilosc, termin_dostawy, dostarczono,
+       nr_zamowienia, projekt, linked_order_id, lokalizacja, updated_by_user_id
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+    [
+      'backup_sn_1', 0, 'SIEMENS', 'WAREHOUSE', '8DJH Blue GIS', 1, '',
+      false, 'ZD/BKP/1', 'ZL/BKP/1', 'backup_order_1', 'PYSKOWICE', backupActorId,
+    ],
+  );
+  await db.query(
+    `INSERT INTO sn_switchgear_allocations (
+       id, inventory_id, order_id, station_id, quantity, status, created_by_user_id, updated_by_user_id
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $7)`,
+    ['backup_sn_allocation_1', 'backup_sn_1', 'backup_order_1', 'backup_station_1', 1, 'RESERVED', backupActorId],
+  );
+  await db.query(
+    `INSERT INTO door_orders (id, position_index, payload, updated_by_user_id)
+     VALUES ($1, $2, $3::jsonb, $4)`,
+    ['backup_door_1', 0, JSON.stringify({
+      id: 'backup_door_1',
+      numerDokumentu: 'PZD/BKP/1',
+      numeryZl: ['ZL/BKP/1'],
+      history: [{ id: 'backup_history_1', field: 'uwagi', oldValue: '', newValue: 'Backup' }],
+    }), backupActorId],
+  );
+  await db.query(
+    `INSERT INTO app_configurations (config_key, value, updated_by_user_id)
+     VALUES ($1, $2::jsonb, $3)`,
+    ['backup.test.config', JSON.stringify({ preserved: true, nested: { revision: 7 } }), backupActorId],
+  );
+
   const sampleDocPath = path.join(paths.ordersFilesDir, 'ZL_2026_001', '03_Rozdzielnica_SN', 'schema.txt');
   fs.mkdirSync(path.dirname(sampleDocPath), { recursive: true });
   fs.writeFileSync(sampleDocPath, 'ENCO_FLOW_SCHEMA_V1_ORIGINAL', 'utf-8');
