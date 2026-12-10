@@ -115,33 +115,30 @@ export async function createTask(
       ipAddress,
     });
 
-    const notification = await insertNotification(tx, {
-      ...(task.assigneeType === 'person' && task.assigneeUserId && task.assigneeUserId !== actor.id
-        ? { recipientUserId: task.assigneeUserId }
-        : task.assigneeType === 'department' && task.assigneeDepartment
-          ? { recipientDepartment: task.assigneeDepartment }
-          : {}),
-      notificationType: 'TASK_ASSIGNED',
-      title: 'Przypisano nowe zadanie',
-      message: `${task.orderNumber} · ${task.description} · termin: ${task.dueDate}`,
-      entityType: 'task',
-      entityId: task.id,
-      orderId: task.orderId,
-      taskId: task.id,
-      actor,
-      metadata: {
-        orderNumber: task.orderNumber,
-        projectName: task.projectName,
-        assigneeType: task.assigneeType,
-        assigneeName: task.assigneeName,
-        dueDate: task.dueDate,
-      },
-    }).catch((error) => {
-      // A notification failure must not roll back a valid task; report it and keep the task.
-      // The database transaction remains valid only if the insert itself did not abort it.
-      throw error;
-    });
-    if (notification.recipientUserId || notification.recipientDepartment) {
+    const notificationRecipient = task.assigneeType === 'person' && task.assigneeUserId && task.assigneeUserId !== actor.id
+      ? { recipientUserId: task.assigneeUserId }
+      : task.assigneeType === 'department' && task.assigneeDepartment
+        ? { recipientDepartment: task.assigneeDepartment }
+        : null;
+    if (notificationRecipient) {
+      const notification = await insertNotification(tx, {
+        ...notificationRecipient,
+        notificationType: 'TASK_ASSIGNED',
+        title: 'Przypisano nowe zadanie',
+        message: `${task.orderNumber} · ${task.description} · termin: ${task.dueDate}`,
+        entityType: 'task',
+        entityId: task.id,
+        orderId: task.orderId,
+        taskId: task.id,
+        actor,
+        metadata: {
+          orderNumber: task.orderNumber,
+          projectName: task.projectName,
+          assigneeType: task.assigneeType,
+          assigneeName: task.assigneeName,
+          dueDate: task.dueDate,
+        },
+      });
       createdNotifications.push(notification);
     }
     return task;
