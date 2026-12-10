@@ -156,18 +156,20 @@ export async function listNotifications(
   userId: string,
   departments: AuthDepartmentId[],
   limit = 100,
+  isAdmin = false,
 ): Promise<NotificationRecord[]> {
   const safeLimit = Math.min(200, Math.max(1, Math.floor(Number(limit) || 100)));
   const result = await db.query<NotificationRow>(
     `${SELECT_COLUMNS}
      WHERE read_at IS NULL
        AND (
-         recipient_user_id = $1
+         $4::boolean = TRUE
+         OR recipient_user_id = $1
          OR recipient_department = ANY($2::text[])
        )
      ORDER BY created_at DESC, id DESC
      LIMIT $3`,
-    [userId, departments, safeLimit],
+    [userId, departments, safeLimit, isAdmin],
   );
   return result.rows.map(mapNotification);
 }
@@ -177,6 +179,7 @@ export async function markNotificationRead(
   notificationId: string,
   userId: string,
   departments: AuthDepartmentId[],
+  isAdmin = false,
 ): Promise<boolean> {
   const result = await db.query<{ id: string }>(
     `UPDATE notifications
@@ -184,11 +187,12 @@ export async function markNotificationRead(
      WHERE id = $1
        AND read_at IS NULL
        AND (
-         recipient_user_id = $2
+         $4::boolean = TRUE
+         OR recipient_user_id = $2
          OR recipient_department = ANY($3::text[])
        )
      RETURNING id`,
-    [notificationId, userId, departments],
+    [notificationId, userId, departments, isAdmin],
   );
   return result.rows.length > 0;
 }
@@ -197,17 +201,19 @@ export async function markAllNotificationsRead(
   db: SqlExecutor,
   userId: string,
   departments: AuthDepartmentId[],
+  isAdmin = false,
 ): Promise<number> {
   const result = await db.query<{ id: string }>(
     `UPDATE notifications
      SET read_at = NOW()
      WHERE read_at IS NULL
        AND (
-         recipient_user_id = $1
+         $3::boolean = TRUE
+         OR recipient_user_id = $1
          OR recipient_department = ANY($2::text[])
        )
      RETURNING id`,
-    [userId, departments],
+    [userId, departments, isAdmin],
   );
   return result.rowCount;
 }
