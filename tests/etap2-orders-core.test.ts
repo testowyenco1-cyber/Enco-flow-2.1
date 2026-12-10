@@ -182,6 +182,39 @@ test('Domain: validateItemForReady, sectionsAN round-trip, multi-station sync, a
   assert.equal(rows[0].col9NrNN, 'NN-9988');
   assert.equal(rows[0].col12CpzSzkKpl, '2 kpl');
   assert.equal(rows[0].col15KombajnInne, 'Zabezpieczenie MiCOM');
+
+  // Multi-station schedule statuses must reflect every station, not only the first.
+  const firstStationForMulti = {
+    ...resynced.stations![0],
+    items: resynced.stations![0].items.map((item) =>
+      item.type === 'ROZDZIELNICA_SN' ? { ...item, status: 'READY' as const } : item,
+    ),
+  };
+  const secondStationId = 'ord_domain_1_st_2';
+  const secondStationForMulti = {
+    ...firstStationForMulti,
+    id: secondStationId,
+    positionIndex: 1,
+    stationCode: 'ST-2',
+    stationName: 'Druga stacja',
+    stationType: 'NZ' as const,
+    stationSize: 'NZ 210/290',
+    items: firstStationForMulti.items.map((item) => ({
+      ...item,
+      id: `st2_${item.id}`,
+      stationId: secondStationId,
+      details: { ...item.details },
+      status: item.type === 'ROZDZIELNICA_SN' ? 'NOT_ORDERED' as const : item.status,
+    })),
+  };
+  const multiStationOrder = synchronizeOrderStationsAndItems({
+    ...resynced,
+    stations: [firstStationForMulti, secondStationForMulti],
+    items: firstStationForMulti.items,
+  });
+  const multiStationRow = buildMaterialScheduleRows([multiStationOrder], [])[0];
+  assert.equal(multiStationRow.stationCount, 2);
+  assert.equal(multiStationRow.col5SNStatus, 'NOT_ORDERED');
 });
 
 test('Customers, legacy one-time import without dual writes, and contact deletion snapshot safety', async (t) => {
