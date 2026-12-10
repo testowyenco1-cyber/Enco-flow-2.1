@@ -1,0 +1,444 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { randomBytes, scryptSync } from 'node:crypto';
+import { createConfiguredApp } from '../server/app.ts';
+import { createSqlExecutor } from '../server/db/sqlExecutor.ts';
+import { DEFAULT_MIGRATIONS_DIR, runMigrations } from '../server/db/migrator.ts';
+import {
+  canEditItemType,
+  canModifyFolder,
+  normalizePermissionItemType,
+  profileForAuthUser,
+  USER_PROFILES,
+} from '../shared/rbac/permissions.ts';
+import {
+  createBackup,
+  restoreBackup,
+  testRestoreBackup,
+  verifyBackupIntegrity,
+} from '../server/modules/storage/backupService.ts';
+
+function makeTempDirs(prefix = 'enco-foundation-') {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return {
+    base,
+    dataRoot: path.join(base, 'data-root'),
+    backupRoot: path.join(base, 'backup-root'),
+    pgDataDir: path.join(base, 'pgdata'),
+  };
+}
+
+function makeEnv(dirs: { dataRoot: string; backupRoot: string; pgDataDir: string }): NodeJS.ProcessEnv {
+  return {
+    NODE_ENV: 'test',
+    ENCO_FLOW_DATA_ROOT: dirs.dataRoot,
+    ENCO_FLOW_BACKUP_ROOT: dirs.backupRoot,
+    ENCO_FLOW_PGDATA_DIR: dirs.pgDataDir,
+  };
+}
+
+async function startTestServer(options: Parameters<typeof createConfiguredApp>[0]) {
+  const runtime = await createConfiguredApp({ heartbeatIntervalMs: 0, ...options });
+  const server = http.createServer(runtime.app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  return {
+    runtime,
+    baseUrl,
+    close: async () => {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await runtime.shutdown();
+    },
+  };
+}
+
+function extractSessionCookie(res: Response): string {
+  const raw = res.headers.get('set-cookie') || '';
+  const match = raw.match(/enco_flow_session=([^;]+)/);
+  assert.ok(match, `Expected enco_flow_session Set-Cookie header, got: ${raw}`);
+  return `enco_flow_session=${match[1]}`;
+}
+
+test('SQL migrations apply deterministically and detect checksum tampering', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'enco-mig-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const sqlSrc = path.join(DEFAULT_MIGRATIONS_DIR, '0001_init_foundation.sql');
+  const sqlDst = path.join(tmpDir, '0001_init_foundation.sql');
+  fs.copyFileSync(sqlSrc, sqlDst);
+
+  const db = createSqlExecutor({ mode: 'pglite' });
+  t.after(() => db.close());
+
+  const first = await runMigrations(db, tmpDir);
+  assert.deepEqual(first.appliedNow, ['0001_init_foundation']);
+
+  const second = await runMigrations(db, tmpDir);
+  assert.deepEqual(second.appliedNow, []);
+  assert.deepEqual(second.alreadyApplied, ['0001_init_foundation']);
+
+  fs.appendFileSync(sqlDst, '\n-- tampered comment\n', 'utf-8');
+  await assert.rejects(() => runMigrations(db, tmpDir), /Suma kontrolna/);
+});
+
+test('Legacy scrypt users import once into PostgreSQL without dual writes and authenticate over HTTP', async (t) => {
+  const dirs = makeTempDirs();
+  t.after(() => fs.rmSync(dirs.base, { recursive: true, force: true }));
+
+  const salt = randomBytes(16).toString('hex');
+  const legacyPassword = 'LegacyPass!2026';
+  const hash = scryptSync(legacyPassword, salt, 64).toString('hex');
+
+  const legacyUsersPath = path.join(dirs.base, 'legacy_users.json');
+  const legacyPayload = [
+    {
+      id: 'usr_legacy_admin',
+      username: 'legacyadmin',
+      displayName: 'Legacy Admin',
+      departments: [],
+      isAdmin: true,
+      active: true,
+      passwordSalt: salt,
+      passwordHash: hash,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+    {
+      id: 'usr_legacy_tech',
+      username: 'jan.tech',
+      displayName: 'Jan Techniczny',
+      departments: ['techniczny'],
+      isAdmin: false,
+      active: true,
+      passwordSalt: salt,
+      passwordHash: hash,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+  ];
+  fs.writeFileSync(legacyUsersPath, JSON.stringify(legacyPayload, null, 2), 'utf-8');
+  const beforeStat = fs.statSync(legacyUsersPath);
+  const beforeRaw = fs.readFileSync(legacyUsersPath, 'utf-8');
+
+  const srv = await startTestServer({
+    env: makeEnv(dirs),
+    legacyUsersImportPath: legacyUsersPath,
+  });
+  t.after(() => srv.close());
+
+  assert.equal(srv.runtime.startup.health.legacyUsersImportedCount, 2);
+
+  // Login using legacy 2.0/2.1 scrypt password
+  const loginRes = await fetch(`${srv.baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'legacyadmin', password: legacyPassword }),
+  });
+  assert.equal(loginRes.status, 200);
+  const adminCookie = extractSessionCookie(loginRes);
+
+  // Creating a new user in PostgreSQL must NOT touch legacy users.json (zero dual-write)
+  const createRes = await fetch(`${srv.baseUrl}/api/admin/users`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Cookie: adminCookie,
+    },
+    body: JSON.stringify({
+      username: 'nowy.handlowiec',
+      displayName: 'Nowy Handlowiec',
+      password: 'StrongPassword#2026',
+      departments: ['dzial_handlowy'],
+      isAdmin: false,
+    }),
+  });
+  assert.equal(createRes.status, 201);
+
+  const afterStat = fs.statSync(legacyUsersPath);
+  const afterRaw = fs.readFileSync(legacyUsersPath, 'utf-8');
+  assert.equal(afterRaw, beforeRaw);
+  assert.equal(afterStat.mtimeMs, beforeStat.mtimeMs);
+});
+
+test('PostgreSQL sessions and login rate-limiting survive server restarts', async (t) => {
+  const dirs = makeTempDirs();
+  t.after(() => fs.rmSync(dirs.base, { recursive: true, force: true }));
+
+  // Boot #1: bootstrap admin & login
+  let srv1Closed = false;
+  const srv1 = await startTestServer({ env: makeEnv(dirs) });
+  t.after(async () => {
+    if (!srv1Closed) await srv1.close().catch(() => undefined);
+  });
+  const bootRes = await fetch(`${srv1.baseUrl}/api/auth/bootstrap`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      username: 'admin.enco',
+      displayName: 'Administrator ENCO',
+      password: 'AdminPassword#2026',
+    }),
+  });
+  assert.equal(bootRes.status, 201);
+  const cookie = extractSessionCookie(bootRes);
+
+  // Perform 8 failed attempts against target user before restart
+  for (let i = 0; i < 8; i += 1) {
+    const badRes = await fetch(`${srv1.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'admin.enco', password: `wrong-password-${i}` }),
+    });
+    assert.equal(badRes.status, 401);
+  }
+  await srv1.close();
+  srv1Closed = true;
+
+  // Boot #2 on same PGDATA & DATA_ROOT
+  const srv2 = await startTestServer({ env: makeEnv(dirs) });
+  t.after(() => srv2.close());
+
+  // Session cookie issued before restart remains valid!
+  const meRes = await fetch(`${srv2.baseUrl}/api/auth/me`, {
+    headers: { Cookie: cookie },
+  });
+  assert.equal(meRes.status, 200);
+  const meBody = (await meRes.json()) as any;
+  assert.equal(meBody.user.username, 'admin.enco');
+
+  // 9th login attempt after restart must still be blocked with 429 from PostgreSQL login_attempts
+  const blockedRes = await fetch(`${srv2.baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'admin.enco', password: 'AdminPassword#2026' }),
+  });
+  assert.equal(blockedRes.status, 429);
+});
+
+test('Unified RBAC: techniczny department, normalized ZLECENIE_MONTAZU, additive multi-dept, and HTTP 403 enforcement', async (t) => {
+  // Unit assertions on shared RBAC model
+  assert.equal(normalizePermissionItemType('ZLECENIE_MONTAŻU'), 'ZLECENIE_MONTAZU');
+  assert.equal(canEditItemType(USER_PROFILES.pyskowice, 'ZLECENIE_MONTAŻU'), true);
+  assert.equal(canEditItemType(USER_PROFILES.techniczny, 'ZLECENIE_MONTAŻU'), true);
+  assert.equal(canEditItemType(USER_PROFILES.techniczny, 'ROZDZIELNICA_SN'), true);
+  assert.equal(canEditItemType(USER_PROFILES.techniczny, 'DRZWI'), false);
+  assert.equal(canModifyFolder(USER_PROFILES.techniczny, '10_Podwykonawcy_i_Montaz'), true);
+  assert.equal(canModifyFolder(USER_PROFILES.plochocinska, '10_Podwykonawcy_i_Montaz'), false);
+
+  const combined = profileForAuthUser({
+    id: 'usr_combo',
+    username: 'combo',
+    displayName: 'Combo User',
+    departments: ['techniczny', 'logistyka'],
+    isAdmin: false,
+    active: true,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+  assert.equal(combined.canManageDocuments, true);
+  assert.equal(combined.canManageDoors, true);
+  assert.equal(canEditItemType(combined, 'DRZWI'), true);
+  assert.equal(canEditItemType(combined, 'POWYKONAWCZA'), true);
+
+  // HTTP-level 403 enforcement
+  const dirs = makeTempDirs();
+  t.after(() => fs.rmSync(dirs.base, { recursive: true, force: true }));
+
+  const srv = await startTestServer({ env: makeEnv(dirs) });
+  t.after(() => srv.close());
+
+  const bootRes = await fetch(`${srv.baseUrl}/api/auth/bootstrap`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      username: 'rootadmin',
+      displayName: 'Root Admin',
+      password: 'RootPassword#2026',
+    }),
+  });
+  const adminCookie = extractSessionCookie(bootRes);
+
+  // Create techniczny and plochocinska users
+  const createTech = await fetch(`${srv.baseUrl}/api/admin/users`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({
+      username: 'marek.tech',
+      displayName: 'Marek Techniczny',
+      password: 'TechPassword#2026',
+      departments: ['techniczny'],
+      isAdmin: false,
+    }),
+  });
+  assert.equal(createTech.status, 201);
+
+  const createPloch = await fetch(`${srv.baseUrl}/api/admin/users`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({
+      username: 'adam.ploch',
+      displayName: 'Adam Płochocińska',
+      password: 'PlochPassword#2026',
+      departments: ['plochocinska'],
+      isAdmin: false,
+    }),
+  });
+  assert.equal(createPloch.status, 201);
+
+  const techLogin = await fetch(`${srv.baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'marek.tech', password: 'TechPassword#2026' }),
+  });
+  const techCookie = extractSessionCookie(techLogin);
+
+  const plochLogin = await fetch(`${srv.baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'adam.ploch', password: 'PlochPassword#2026' }),
+  });
+  const plochCookie = extractSessionCookie(plochLogin);
+
+  // techniczny CAN update SN switchgear
+  const techSnRes = await fetch(`${srv.baseUrl}/api/sn-switchgear`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: techCookie },
+    body: JSON.stringify({ records: [], deletedIds: [] }),
+  });
+  assert.equal(techSnRes.status, 200);
+
+  // plochocinska CANNOT update SN switchgear -> 403
+  const plochSnRes = await fetch(`${srv.baseUrl}/api/sn-switchgear`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: plochCookie },
+    body: JSON.stringify({ records: [], deletedIds: [] }),
+  });
+  assert.equal(plochSnRes.status, 403);
+
+  // techniczny CANNOT manage door orders -> 403
+  const techDoorRes = await fetch(`${srv.baseUrl}/api/door-orders`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: techCookie },
+    body: JSON.stringify({ doorOrders: [] }),
+  });
+  assert.equal(techDoorRes.status, 403);
+
+  // techniczny CANNOT access admin system diagnostics -> 403
+  const techAdminRes = await fetch(`${srv.baseUrl}/api/admin/system/status`, {
+    headers: { Cookie: techCookie },
+  });
+  assert.equal(techAdminRes.status, 403);
+
+  // Verify audit_logs captured bootstrap, user creations, and logins
+  const auditRes = await fetch(`${srv.baseUrl}/api/admin/system/audit-logs?limit=50`, {
+    headers: { Cookie: adminCookie },
+  });
+  assert.equal(auditRes.status, 200);
+  const auditBody = (await auditRes.json()) as { entries: Array<{ actionType: string }> };
+  const actions = auditBody.entries.map((e) => e.actionType);
+  assert.ok(actions.includes('AUTH_BOOTSTRAP_ADMIN'));
+  assert.ok(actions.includes('USER_CREATED'));
+  assert.ok(actions.includes('AUTH_LOGIN_SUCCESS'));
+});
+
+test('Backup creation, SHA-256 tamper detection, isolated sandbox test-restore, and full restore with pre_restore snapshot', async (t) => {
+  const dirs = makeTempDirs();
+  t.after(() => fs.rmSync(dirs.base, { recursive: true, force: true }));
+
+  const srv = await startTestServer({ env: makeEnv(dirs) });
+  t.after(() => srv.close());
+
+  const db = srv.runtime.startup.executor!;
+  const paths = srv.runtime.startup.paths!;
+
+  // Bootstrap admin + create user + write external file in ENCO_FLOW_DATA_ROOT/files/orders
+  const bootRes = await fetch(`${srv.baseUrl}/api/auth/bootstrap`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      username: 'bkp.admin',
+      displayName: 'Backup Admin',
+      password: 'BackupAdmin#2026',
+    }),
+  });
+  assert.equal(bootRes.status, 201);
+  const adminCookie = extractSessionCookie(bootRes);
+
+  const createRes = await fetch(`${srv.baseUrl}/api/admin/users`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({
+      username: 'critical.user',
+      displayName: 'Critical User',
+      password: 'CriticalUser#2026',
+      departments: ['techniczny'],
+      isAdmin: false,
+    }),
+  });
+  assert.equal(createRes.status, 201);
+
+  const sampleDocPath = path.join(paths.ordersFilesDir, 'ZL_2026_001', '03_Rozdzielnica_SN', 'schema.txt');
+  fs.mkdirSync(path.dirname(sampleDocPath), { recursive: true });
+  fs.writeFileSync(sampleDocPath, 'ENCO_FLOW_SCHEMA_V1_ORIGINAL', 'utf-8');
+
+  // 1. Create consistent backup via admin HTTP endpoint
+  const createBkpRes = await fetch(`${srv.baseUrl}/api/admin/system/backups`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({ notes: 'Etap 1 backup test' }),
+  });
+  assert.equal(createBkpRes.status, 201);
+  const { backup } = (await createBkpRes.json()) as { backup: { id: string; targetRoot: string } };
+  assert.ok(backup.id.startsWith('bkp_'));
+  assert.equal(backup.targetRoot, dirs.backupRoot);
+
+  // 2. Verify checksum integrity passes cleanly
+  const verifiedOk = await verifyBackupIntegrity(db, paths, backup.id);
+  assert.equal(verifiedOk.valid, true);
+  assert.equal(verifiedOk.checksumMatch, true);
+
+  // 3. Isolated sandbox test-restore passes cleanly
+  const testRestoreOk = await testRestoreBackup(db, paths, backup.id);
+  assert.equal(testRestoreOk.passed, true);
+  assert.equal(testRestoreOk.verifiedChecksum, true);
+  assert.ok(testRestoreOk.restoredFiles >= 2); // manifest.json + schema.txt
+
+  // 4. Tampering detection: corrupt backed-up file temporarily -> verification must FAIL -> repair before restore
+  const backedUpDocPath = path.join(dirs.backupRoot, 'files', backup.id, 'files', 'orders', 'ZL_2026_001', '03_Rozdzielnica_SN', 'schema.txt');
+  const validContent = fs.readFileSync(backedUpDocPath, 'utf-8');
+  fs.writeFileSync(backedUpDocPath, 'TAMPERED_DATA', 'utf-8');
+
+  const verifiedTampered = await verifyBackupIntegrity(db, paths, backup.id);
+  assert.equal(verifiedTampered.valid, false);
+  assert.ok(verifiedTampered.corruptedFiles.some((f) => f.endsWith('schema.txt')));
+
+  // Restore exact valid file content in backup archive
+  fs.writeFileSync(backedUpDocPath, validContent, 'utf-8');
+
+  // 5. Simulate disaster in live DB & DATA_ROOT: delete critical.user and schema.txt
+  await db.query(`DELETE FROM user_departments WHERE user_id IN (SELECT id FROM users WHERE username = 'critical.user')`);
+  await db.query(`DELETE FROM users WHERE username = 'critical.user'`);
+  fs.rmSync(sampleDocPath, { force: true });
+  assert.equal(fs.existsSync(sampleDocPath), false);
+
+  // 6. Full restore must create an automatic pre_restore backup AND restore deleted user + file
+  const restored = await restoreBackup(db, paths, backup.id);
+  assert.ok(restored.preRestoreBackupId.startsWith('bkp_'));
+
+  const userAfter = await db.query<{ username: string }>(`SELECT username FROM users WHERE username = 'critical.user'`);
+  assert.equal(userAfter.rows.length, 1);
+  assert.equal(fs.existsSync(sampleDocPath), true);
+  assert.equal(fs.readFileSync(sampleDocPath, 'utf-8'), 'ENCO_FLOW_SCHEMA_V1_ORIGINAL');
+
+  const preRestoreRows = await db.query<{ backup_type: string }>(
+    `SELECT backup_type FROM system_backups WHERE id = $1`,
+    [restored.preRestoreBackupId],
+  );
+  assert.equal(preRestoreRows.rows[0]?.backup_type, 'pre_restore');
+});

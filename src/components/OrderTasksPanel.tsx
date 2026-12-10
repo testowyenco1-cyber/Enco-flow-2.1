@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CalendarDays, Check, ChevronRight, ClipboardList, LoaderCircle, Plus, RefreshCw, UserRound, Users, PanelRightClose, PanelRightOpen } from 'lucide-react';
-import type { AuthDepartmentId } from '../types/auth';
+import { AUTH_DEPARTMENTS, type AuthDepartmentId } from '../types/auth';
 import type { EncoTask, EncoTaskStatus, TaskAssigneeUser } from '../types/tasks';
 import type { UserRoleProfile } from '../types/userRole';
 import { createTask, fetchTaskAssignees, fetchTasks, updateTaskStatus } from '../services/taskService';
@@ -14,12 +14,10 @@ interface Props {
   onOpenChange?: (isOpen: boolean) => void;
 }
 
-const DEPARTMENTS: Array<{ id: AuthDepartmentId; label: string }> = [
-  { id: 'dzial_handlowy', label: 'Dział Handlowy' },
-  { id: 'logistyka', label: 'Logistyka' },
-  { id: 'pyskowice', label: 'Produkcja – Pyskowice' },
-  { id: 'plochocinska', label: 'Produkcja – Płochocińska' },
-];
+const DEPARTMENTS: Array<{ id: AuthDepartmentId; label: string }> = AUTH_DEPARTMENTS.map((dept) => ({
+  id: dept.id,
+  label: dept.label,
+}));
 
 const STATUS_LABELS: Record<EncoTaskStatus, string> = {
   todo: 'Do wykonania',

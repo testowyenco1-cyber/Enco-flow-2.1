@@ -49,7 +49,9 @@ import { Attachment } from '../types/enco';
 interface OrderFilesModalProps {
   isOpen: boolean;
   onClose: () => void;
+  orderId?: string;
   orderNumber: string;
+  stationId?: string;
   projectName: string;
   currentProfile?: UserRoleProfile;
   initialFolderKey?: string;
@@ -60,7 +62,9 @@ interface OrderFilesModalProps {
 export const OrderFilesModal: React.FC<OrderFilesModalProps> = ({
   isOpen,
   onClose,
+  orderId,
   orderNumber,
+  stationId,
   projectName,
   currentProfile,
   initialFolderKey,
@@ -77,6 +81,7 @@ export const OrderFilesModal: React.FC<OrderFilesModalProps> = ({
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
   const [isCreatingFolder, setIsCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const canDownload = currentProfile ? currentProfile.canDownload : true;
@@ -84,7 +89,7 @@ export const OrderFilesModal: React.FC<OrderFilesModalProps> = ({
 
   const loadData = async () => {
     setIsLoading(true);
-    const data = await fetchOrderFolders(orderNumber);
+    const data = await fetchOrderFolders(orderNumber, orderId);
     if (data) {
       setSummary(data);
     }
@@ -92,15 +97,19 @@ export const OrderFilesModal: React.FC<OrderFilesModalProps> = ({
   };
 
   useEffect(() => {
-    if (isOpen && orderNumber) {
+    if (isOpen && (orderId || orderNumber)) {
       loadData();
+      setConfirmDeleteKey(null);
       if (initialFolderKey) {
         setSelectedFolderKey(initialFolderKey);
       }
     }
-  }, [isOpen, orderNumber, initialFolderKey]);
+  }, [isOpen, orderId, orderNumber, initialFolderKey]);
 
   if (!isOpen) return null;
+
+  const fallbackRootPath = `files/orders/${sanitizePathSegment(orderId || orderNumber)}/`;
+  const effectiveRootPath = summary?.rootDiskPath || fallbackRootPath;
 
   const handleCopyPath = (path: string) => {
     navigator.clipboard.writeText(path);
@@ -115,7 +124,9 @@ export const OrderFilesModal: React.FC<OrderFilesModalProps> = ({
     setIsUploading(true);
     for (const file of Array.from(files)) {
       const att = await uploadFileToServer({
+        orderId,
         orderNumber,
+        stationId,
         folderKey: selectedFolderKey,
         file,
         uploadedBy: currentProfile?.name || 'Użytkownik',
@@ -134,20 +145,19 @@ export const OrderFilesModal: React.FC<OrderFilesModalProps> = ({
     setIsUploading(false);
   };
 
-  const handleDeleteFile = async (folderKey: string, fileName: string) => {
-    if (!window.confirm(`Czy na pewno usunąć plik "${fileName}" z folderu ${folderKey}?`)) {
-      return;
-    }
-
+  const handleDeleteFile = async (folderKey: string, fileName: string, attachmentId?: string) => {
     const success = await deleteFileFromServer({
+      orderId,
       orderNumber,
+      attachmentId,
       folderKey,
       fileName,
     });
 
+    setConfirmDeleteKey(null);
     if (success) {
       if (onAttachmentDeleted) {
-        onAttachmentDeleted(fileName);
+        onAttachmentDeleted(attachmentId || fileName);
       }
       await loadData();
     }
@@ -157,7 +167,7 @@ export const OrderFilesModal: React.FC<OrderFilesModalProps> = ({
     e.preventDefault();
     if (!newFolderName.trim()) return;
 
-    const ok = await createCustomFolder(orderNumber, newFolderName.trim());
+    const ok = await createCustomFolder(orderNumber, newFolderName.trim(), orderId);
     if (ok) {
       const createdKey = sanitizePathSegment(newFolderName.trim());
       setNewFolderName('');
@@ -262,20 +272,15 @@ export const OrderFilesModal: React.FC<OrderFilesModalProps> = ({
             <FolderOpen className="w-3.5 h-3.5 text-blue-600 shrink-0" />
             <span>Lokalizacja bazowa na dysku serwera:</span>
             <code className="bg-slate-200 px-1.5 py-0.5 rounded text-slate-800 font-bold">
-              {summary?.rootDiskPath || `data_store/uploads/${sanitizePathSegment(orderNumber)}/`}
+              {effectiveRootPath}
             </code>
             <button
               type="button"
-              onClick={() =>
-                handleCopyPath(
-                  summary?.rootDiskPath || `data_store/uploads/${sanitizePathSegment(orderNumber)}/`
-                )
-              }
+              onClick={() => handleCopyPath(effectiveRootPath)}
               title="Kopiuj pełną ścieżkę do schowka"
               className="text-slate-400 hover:text-blue-600 cursor-pointer"
             >
-              {copiedPath ===
-              (summary?.rootDiskPath || `data_store/uploads/${sanitizePathSegment(orderNumber)}/`) ? (
+              {copiedPath === effectiveRootPath ? (
                 <Check className="w-3 h-3 text-emerald-600" />
               ) : (
                 <Copy className="w-3 h-3" />
@@ -410,20 +415,20 @@ export const OrderFilesModal: React.FC<OrderFilesModalProps> = ({
                   <div className="flex items-center gap-2 mt-2 text-[11px] font-mono text-slate-500 bg-white px-2 py-1 rounded border border-slate-200 inline-flex">
                     <span className="text-slate-400">Ścieżka:</span>
                     <span className="text-slate-800 font-medium">
-                      data_store/uploads/{sanitizePathSegment(orderNumber)}/{selectedFolderKey}/
+                      {selectedFolderData?.diskPath || `${effectiveRootPath}${selectedFolderKey}/`}
                     </span>
                     <button
                       type="button"
                       onClick={() =>
                         handleCopyPath(
-                          `data_store/uploads/${sanitizePathSegment(orderNumber)}/${selectedFolderKey}/`
+                          selectedFolderData?.diskPath || `${effectiveRootPath}${selectedFolderKey}/`
                         )
                       }
                       title="Kopiuj ścieżkę folderu"
                       className="text-slate-400 hover:text-blue-600 cursor-pointer"
                     >
                       {copiedPath ===
-                      `data_store/uploads/${sanitizePathSegment(orderNumber)}/${selectedFolderKey}/` ? (
+                      (selectedFolderData?.diskPath || `${effectiveRootPath}${selectedFolderKey}/`) ? (
                         <Check className="w-3 h-3 text-emerald-600" />
                       ) : (
                         <Copy className="w-3 h-3" />
@@ -549,14 +554,33 @@ export const OrderFilesModal: React.FC<OrderFilesModalProps> = ({
                           )}
 
                           {canEdit && (
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteFile(file.folderKey, file.name)}
-                              title="Usuń plik z folderu"
-                              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            confirmDeleteKey === `${file.folderKey}:${file.name}` ? (
+                              <div className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-1.5 py-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteFile(file.folderKey, file.name, file.id)}
+                                  className="px-2 py-0.5 text-[11px] font-bold text-white bg-rose-600 hover:bg-rose-700 rounded cursor-pointer"
+                                >
+                                  Usuń
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteKey(null)}
+                                  className="px-1.5 py-0.5 text-[11px] font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+                                >
+                                  Anuluj
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteKey(`${file.folderKey}:${file.name}`)}
+                                title="Usuń plik z folderu"
+                                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )
                           )}
                         </div>
                       </div>

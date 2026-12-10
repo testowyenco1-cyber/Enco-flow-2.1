@@ -1,7 +1,8 @@
 import { Attachment } from '../types/enco';
-import { sanitizePathSegment, getFolderDefinitionByKey, getFolderDefinitionForType } from '../utils/fileLocations';
+import { sanitizePathSegment } from '../utils/fileLocations';
 
 export interface FolderFileItem {
+  id?: string;
   name: string;
   sizeBytes: number;
   formattedSize: string;
@@ -10,6 +11,8 @@ export interface FolderFileItem {
   folderKey: string;
   diskPath: string;
   downloadUrl: string;
+  stationId?: string | null;
+  itemId?: string | null;
 }
 
 export interface FolderDetails {
@@ -24,6 +27,7 @@ export interface FolderDetails {
 
 export interface OrderFoldersSummary {
   success: boolean;
+  orderId?: string;
   orderNumber: string;
   rootDiskPath: string;
   foldersCount: number;
@@ -34,9 +38,12 @@ export interface OrderFoldersSummary {
 /**
  * Fetch list of physical folders and files on the server for a specific order
  */
-export async function fetchOrderFolders(orderNumber: string): Promise<OrderFoldersSummary | null> {
+export async function fetchOrderFolders(orderNumber: string, orderId?: string): Promise<OrderFoldersSummary | null> {
   try {
-    const res = await fetch(`/api/files/folders?orderNumber=${encodeURIComponent(orderNumber)}`);
+    const query = new URLSearchParams();
+    if (orderId) query.set('orderId', orderId);
+    if (orderNumber) query.set('orderNumber', orderNumber);
+    const res = await fetch(`/api/files/folders?${query.toString()}`);
     if (!res.ok) return null;
     const data: OrderFoldersSummary = await res.json();
     return data;
@@ -50,12 +57,15 @@ export async function fetchOrderFolders(orderNumber: string): Promise<OrderFolde
  * Upload a file directly to the structured folder on the server
  */
 export async function uploadFileToServer(params: {
+  orderId?: string;
   orderNumber: string;
+  stationId?: string;
+  itemId?: string;
   folderKey?: string;
   file: File;
   uploadedBy?: string;
 }): Promise<Attachment | null> {
-  const { orderNumber, folderKey = '01_Dokumentacja_Glowna', file, uploadedBy } = params;
+  const { orderId, orderNumber, stationId, itemId, folderKey = '01_Dokumentacja_Glowna', file, uploadedBy } = params;
 
   return new Promise((resolve) => {
     const reader = new FileReader();
@@ -67,7 +77,10 @@ export async function uploadFileToServer(params: {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            orderId,
             orderNumber,
+            stationId,
+            itemId,
             folderKey,
             fileName: file.name,
             base64Data,
@@ -83,11 +96,11 @@ export async function uploadFileToServer(params: {
           }
         }
 
-        // Fallback if server upload fails (e.g. offline mode)
+        // Fallback if server upload fails (e.g. offline preview)
         const fileSizeKB = Math.round(file.size / 1024);
         const sizeStr = fileSizeKB > 1024 ? `${(fileSizeKB / 1024).toFixed(1)} MB` : `${fileSizeKB} KB`;
         const ext = file.name.split('.').pop()?.toLowerCase() || 'plik';
-        const safeOrder = sanitizePathSegment(orderNumber);
+        const safeScope = sanitizePathSegment(orderId || orderNumber);
 
         resolve({
           id: `att_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
@@ -96,8 +109,8 @@ export async function uploadFileToServer(params: {
           uploadedAt: new Date().toISOString().split('T')[0],
           fileType: ext,
           folderCategory: folderKey,
-          folderPath: `${safeOrder}/${folderKey}`,
-          diskPath: `data_store/uploads/${safeOrder}/${folderKey}/${file.name}`,
+          folderPath: `${safeScope}/${folderKey}`,
+          diskPath: `files/orders/${safeScope}/${folderKey}/${file.name}`,
           dataUrl: base64Data,
           uploadedBy: uploadedBy || 'Użytkownik',
         });
@@ -115,7 +128,9 @@ export async function uploadFileToServer(params: {
  * Delete a file from server storage
  */
 export async function deleteFileFromServer(params: {
+  orderId?: string;
   orderNumber: string;
+  attachmentId?: string;
   folderKey?: string;
   fileName: string;
 }): Promise<boolean> {
@@ -135,12 +150,12 @@ export async function deleteFileFromServer(params: {
 /**
  * Create a new custom folder on server disk
  */
-export async function createCustomFolder(orderNumber: string, folderName: string): Promise<boolean> {
+export async function createCustomFolder(orderNumber: string, folderName: string, orderId?: string): Promise<boolean> {
   try {
     const res = await fetch('/api/files/create-folder', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ orderNumber, folderName }),
+      body: JSON.stringify({ orderId, orderNumber, folderName }),
     });
     return res.ok;
   } catch (err) {

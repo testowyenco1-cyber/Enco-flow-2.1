@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import type { Order } from '../types/enco';
 import type { EncoTask } from '../types/tasks';
 import { fetchTasks } from '../services/taskService';
-import { Plus, RefreshCw, Zap, Layers, AlertTriangle, Lock, CircuitBoard, Menu, X, ChevronDown, Archive, ShieldCheck, Download, Save, LoaderCircle, CheckCircle2, CalendarDays, UsersRound, ListTodo, Database, LayoutDashboard, FileText } from 'lucide-react';
+import { Plus, RefreshCw, Zap, Layers, AlertTriangle, Lock, CircuitBoard, Menu, X, ChevronDown, Archive, ShieldCheck, Download, Save, LoaderCircle, CheckCircle2, CalendarDays, UsersRound, ListTodo, Database, LayoutDashboard, FileText, Table2 } from 'lucide-react';
 import type { UserRoleProfile } from '../types/userRole';
 import type { AuthUser } from '../types/auth';
 import { UserRoleSelector } from './UserRoleSelector';
@@ -24,19 +24,21 @@ interface HeaderProps {
   onSelectTab?: (tab: string) => void;
   problemCount?: number;
   actionOrders?: Order[];
-  activeModule?: 'orders' | 'doors' | 'sn' | 'calendar' | 'actions' | 'dashboard' | 'documents';
-  onSelectModule?: (module: 'orders' | 'doors' | 'sn' | 'calendar' | 'actions' | 'dashboard' | 'documents') => void;
+  activeModule?: 'orders' | 'material' | 'doors' | 'sn' | 'calendar' | 'actions' | 'dashboard' | 'documents';
+  onSelectModule?: (module: 'orders' | 'material' | 'doors' | 'sn' | 'calendar' | 'actions' | 'dashboard' | 'documents') => void;
   doorOrdersCount?: number;
   doorOverdueCount?: number;
   currentProfile: UserRoleProfile;
   authUser: AuthUser;
   onLogout: () => void;
   onOpenUserAdmin: () => void;
+  onOpenSystemAdmin?: () => void;
 }
 
 const modules = [
   { id: 'dashboard', label: 'Dashboard', Icon: LayoutDashboard },
   { id: 'orders', label: 'Zlecenia stacji', Icon: Zap },
+  { id: 'material', label: 'Zestawienie materiałowe', Icon: Table2 },
   { id: 'actions', label: 'Plan działań', Icon: ListTodo },
   { id: 'doors', label: 'Moduł Drzwi', Icon: Layers },
   { id: 'sn', label: 'Zestawienie SN', Icon: CircuitBoard },
@@ -57,7 +59,7 @@ export const Header: React.FC<HeaderProps> = ({
   activeTab = 'all', onSelectTab, problemCount = 0, actionOrders = [],
   activeModule = 'orders', onSelectModule,
   doorOrdersCount = 0, doorOverdueCount = 0,
-  currentProfile, authUser, onLogout, onOpenUserAdmin,
+  currentProfile, authUser, onLogout, onOpenUserAdmin, onOpenSystemAdmin,
 }) => {
   const [actionTasks, setActionTasks] = useState<EncoTask[] | null>(null);
   useEffect(() => {
@@ -99,7 +101,7 @@ export const Header: React.FC<HeaderProps> = ({
   const selectedModule = modules.find((module) => module.id === activeModule) ?? modules[0];
   const SelectedIcon = archiveActive ? Archive : selectedModule.Icon;
 
-  const navigateModule = (id: 'orders' | 'doors' | 'sn' | 'calendar' | 'actions' | 'dashboard' | 'documents') => {
+  const navigateModule = (id: 'orders' | 'material' | 'doors' | 'sn' | 'calendar' | 'actions' | 'dashboard' | 'documents') => {
     onSelectModule?.(id);
     
   };
@@ -159,6 +161,7 @@ export const Header: React.FC<HeaderProps> = ({
               currentProfile={currentProfile}
               onLogout={onLogout}
               onOpenUserAdmin={onOpenUserAdmin}
+              onOpenSystemAdmin={onOpenSystemAdmin}
             />
           </div>
           {activeModule === 'doors' ? (

@@ -7,6 +7,10 @@ export type ItemStatus = 'NOT_ORDERED' | 'ORDERED' | 'IN_PROGRESS' | 'READY' | '
 
 export type OrderStatus = 'NOT_STARTED' | 'IN_PROGRESS' | 'READY' | 'PROBLEM';
 
+export type { OrderStationRecord, StationSectionsAN } from '../../shared/types/station';
+export { SECTION_AN_LABELS } from '../../shared/types/station';
+import type { OrderStationRecord } from '../../shared/types/station';
+
 export interface Attachment {
   id: string;
   name: string;
@@ -56,6 +60,7 @@ export interface ItemTypeDefinition {
 export interface OrderItem {
   id: string;
   orderId: string;
+  stationId?: string;
   type: StandardItemType | string;
   name: string;
   shortName: string;
@@ -365,7 +370,9 @@ export interface Order {
   generalNotes: string;
   additionalInfo?: string;
   status: OrderStatus;
+  version?: number;
   items: OrderItem[];
+  stations?: OrderStationRecord[];
   attachments: Attachment[];
   createdAt: string;
   updatedAt: string;
@@ -485,7 +492,7 @@ export const ITEM_DEFINITIONS: ItemTypeDefinition[] = [
     description: 'Zamówienie usługi u zewnętrznego wykonawcy SERWISPOL',
   },
   {
-    type: 'ZLECENIE_MONTAŻU',
+    type: 'ZLECENIE_MONTAZU',
     name: 'ZLECENIE MONTAŻU',
     shortName: 'MONTAŻ',
     category: 'element',

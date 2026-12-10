@@ -2,6 +2,17 @@ import { Order, OrderItem, calculateOrderStatus, Attachment, DoorOrder, ITEM_DEF
 import { INITIAL_ORDERS, createDefaultItemsForOrder } from '../data/mockData';
 import { normalizeOrderNumber } from '../utils/orderNumberUtils';
 import { INITIAL_DOOR_ORDERS } from '../data/mockDoorOrders';
+import { synchronizeOrderStationsAndItems } from '../../shared/domain/stationProjection';
+
+let lastServerSaveError: string | null = null;
+
+export function getLastServerSaveError(): string | null {
+  return lastServerSaveError;
+}
+
+export function clearLastServerSaveError(): void {
+  lastServerSaveError = null;
+}
 
 const STORAGE_KEY = 'enco_flow_orders_v8';
 const PREV_STORAGE_KEY = 'enco_flow_orders_v7';
@@ -263,16 +274,17 @@ export function sanitizeOrders(parsed: any[]): Order[] {
     const normalizedOrder = { ...ord };
     delete normalizedOrder.actualDepartureDate;
 
-    return {
+    return synchronizeOrderStationsAndItems({
       ...normalizedOrder,
       orderNumber: migratedOrderNumber,
       departureDate: plannedDepartureDate,
       // For legacy records, preserve the currently stored date as the best available baseline.
       originalDepartureDate: ord.originalDepartureDate || plannedDepartureDate || '',
       items: syncedItems,
+      stations: Array.isArray(ord.stations) && ord.stations.length > 0 ? ord.stations : undefined,
       status: calculateOrderStatus(syncedItems),
       attachments: Array.isArray(ord.attachments) ? ord.attachments : [],
-    };
+    } as Order);
   });
 }
 
@@ -347,6 +359,7 @@ export async function saveSingleOrderToServer(order: Order): Promise<boolean> {
     return false;
   }
   const baseOrder = snapshot.find((entry) => String(entry.id) === String(order.id));
+  lastServerSaveError = null;
   try {
     const res = await fetch('/api/orders', {
       method: 'POST',
@@ -356,7 +369,10 @@ export async function saveSingleOrderToServer(order: Order): Promise<boolean> {
     const payload = await res.json().catch(() => null);
     if (!res.ok) {
       if (res.status === 409 && payload?.conflict) {
-        window.alert((payload.error || 'Wykryto konflikt zmian. Odśwież zlecenie i spróbuj ponownie.') + (Array.isArray(payload.fields) && payload.fields.length ? '\n\nPola objęte konfliktem: ' + payload.fields.join(', ') : ''));
+        const fieldsNote = Array.isArray(payload.fields) && payload.fields.length ? ` (Pola: ${payload.fields.join(', ')})` : '';
+        lastServerSaveError = (payload.error || 'Wykryto konflikt zmian. Odśwież zlecenie i spróbuj ponownie.') + fieldsNote;
+      } else {
+        lastServerSaveError = payload?.error || `Błąd zapisu zlecenia (HTTP ${res.status}).`;
       }
       return false;
     }
@@ -365,6 +381,7 @@ export async function saveSingleOrderToServer(order: Order): Promise<boolean> {
     return true;
   } catch (err) {
     console.warn('Could not save single order to server:', err);
+    lastServerSaveError = 'Błąd połączenia z serwerem podczas zapisu zlecenia.';
     return false;
   }
 }
@@ -374,10 +391,12 @@ export async function saveSingleOrderToServer(order: Order): Promise<boolean> {
  * replacing records created or updated by other users.
  */
 export async function saveOrdersToServer(orders: Order[]): Promise<boolean> {
+  lastServerSaveError = null;
   saveOrders(orders);
   const snapshot = readSnapshot<Order>(SERVER_ORDERS_SNAPSHOT_KEY);
   if (!snapshot) {
     console.warn('Cannot save orders before a successful server refresh establishes a baseline.');
+    lastServerSaveError = 'Brak bazy odniesienia z serwera — odśwież dane przed zapisem.';
     return false;
   }
   const { changed, deletedIds } = getPendingChanges(orders, snapshot);
@@ -391,7 +410,10 @@ export async function saveOrdersToServer(orders: Order[]): Promise<boolean> {
     const payload = await res.json().catch(() => null);
     if (!res.ok) {
       if (res.status === 409 && payload?.conflict) {
-        window.alert((payload.error || 'Wykryto konflikt zmian. Odśwież dane i spróbuj ponownie.') + (Array.isArray(payload.fields) && payload.fields.length ? '\n\nPola objęte konfliktem: ' + payload.fields.join(', ') : ''));
+        const fieldsNote = Array.isArray(payload.fields) && payload.fields.length ? ` (Pola: ${payload.fields.join(', ')})` : '';
+        lastServerSaveError = (payload.error || 'Wykryto konflikt zmian. Odśwież dane i spróbuj ponownie.') + fieldsNote;
+      } else {
+        lastServerSaveError = payload?.error || `Błąd zapisu zleceń (HTTP ${res.status}).`;
       }
       return false;
     }
@@ -403,6 +425,7 @@ export async function saveOrdersToServer(orders: Order[]): Promise<boolean> {
     return true;
   } catch (err) {
     console.warn('Could not save orders to server:', err);
+    lastServerSaveError = 'Błąd połączenia z serwerem podczas zapisu zleceń.';
     return false;
   }
 }
@@ -466,10 +489,12 @@ export async function fetchDoorOrdersFromServer(): Promise<DoorOrder[] | null> {
  * Save only this browser's changed door records; preserve other users' records.
  */
 export async function saveDoorOrdersToServer(doorOrders: DoorOrder[]): Promise<boolean> {
+  lastServerSaveError = null;
   saveDoorOrders(doorOrders);
   const snapshot = readSnapshot<DoorOrder>(SERVER_DOOR_SNAPSHOT_KEY);
   if (!snapshot) {
     console.warn('Cannot save door orders before a successful server refresh establishes a baseline.');
+    lastServerSaveError = 'Brak bazy odniesienia dla zamówień drzwi — odśwież dane przed zapisem.';
     return false;
   }
   const { changed, deletedIds } = getPendingChanges(doorOrders, snapshot);
@@ -483,7 +508,10 @@ export async function saveDoorOrdersToServer(doorOrders: DoorOrder[]): Promise<b
     const payload = await res.json().catch(() => null);
     if (!res.ok) {
       if (res.status === 409 && payload?.conflict) {
-        window.alert((payload.error || 'Wykryto konflikt zmian w zamówieniu drzwi. Odśwież dane i spróbuj ponownie.') + (Array.isArray(payload.fields) && payload.fields.length ? '\n\nPola objęte konfliktem: ' + payload.fields.join(', ') : ''));
+        const fieldsNote = Array.isArray(payload.fields) && payload.fields.length ? ` (Pola: ${payload.fields.join(', ')})` : '';
+        lastServerSaveError = (payload.error || 'Wykryto konflikt zmian w zamówieniu drzwi. Odśwież dane i spróbuj ponownie.') + fieldsNote;
+      } else {
+        lastServerSaveError = payload?.error || `Błąd zapisu zamówień drzwi (HTTP ${res.status}).`;
       }
       return false;
     }
@@ -495,6 +523,7 @@ export async function saveDoorOrdersToServer(doorOrders: DoorOrder[]): Promise<b
     return true;
   } catch (err) {
     console.warn('Could not save door orders to server:', err);
+    lastServerSaveError = 'Błąd połączenia z serwerem podczas zapisu zamówień drzwi.';
     return false;
   }
 }
@@ -573,5 +602,5 @@ export function createNewOrder(params: {
     updatedAt: now,
   };
 
-  return newOrder;
+  return synchronizeOrderStationsAndItems(newOrder);
 }

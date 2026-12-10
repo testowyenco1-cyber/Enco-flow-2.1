@@ -29,7 +29,10 @@ interface AttachmentListProps {
   title?: string;
   readOnly?: boolean;
   canDownload?: boolean;
+  orderId?: string;
   orderNumber?: string;
+  stationId?: string;
+  itemId?: string;
   itemType?: string;
   folderCategory?: string;
   currentProfile?: UserRoleProfile;
@@ -43,7 +46,10 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
   title = 'Załączniki',
   readOnly = false,
   canDownload = true,
+  orderId,
   orderNumber,
+  stationId,
+  itemId,
   itemType,
   folderCategory,
   currentProfile,
@@ -68,10 +74,13 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
     setIsUploading(true);
 
     for (const file of Array.from(files)) {
-      if (orderNumber) {
+      if (orderNumber || orderId) {
         // Real server-side upload into exact physical disk directory
         const newAtt = await uploadFileToServer({
-          orderNumber,
+          orderId,
+          orderNumber: orderNumber || orderId || 'ZLECENIE',
+          stationId,
+          itemId,
           folderKey: targetFolderKey,
           file,
           uploadedBy: currentProfile?.name || 'Użytkownik',
@@ -96,8 +105,8 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
             uploadedAt: new Date().toISOString().split('T')[0],
             fileType: ext,
             folderCategory: targetFolderKey,
-            folderPath: `${orderNumber ? sanitizePathSegment(orderNumber) : 'PROJEKT'}/${targetFolderKey}`,
-            diskPath: `data_store/uploads/${orderNumber ? sanitizePathSegment(orderNumber) : 'PROJEKT'}/${targetFolderKey}/${file.name}`,
+            folderPath: `${orderId ? sanitizePathSegment(orderId) : orderNumber ? sanitizePathSegment(orderNumber) : 'PROJEKT'}/${targetFolderKey}`,
+            diskPath: `files/orders/${orderId ? sanitizePathSegment(orderId) : orderNumber ? sanitizePathSegment(orderNumber) : 'PROJEKT'}/${targetFolderKey}/${file.name}`,
             dataUrl: dataUrl,
             uploadedBy: currentProfile?.name || 'Użytkownik',
           };
@@ -118,7 +127,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
     if (!manualName.trim()) return;
 
     const fileName = manualName.trim().endsWith('.pdf') ? manualName.trim() : `${manualName.trim()}.pdf`;
-    const safeOrder = orderNumber ? sanitizePathSegment(orderNumber) : 'PROJEKT';
+    const safeScope = orderId ? sanitizePathSegment(orderId) : orderNumber ? sanitizePathSegment(orderNumber) : 'PROJEKT';
 
     const newAtt: Attachment = {
       id: `att_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
@@ -127,8 +136,8 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
       uploadedAt: new Date().toISOString().split('T')[0],
       fileType: 'pdf',
       folderCategory: targetFolderKey,
-      folderPath: `${safeOrder}/${targetFolderKey}`,
-      diskPath: `data_store/uploads/${safeOrder}/${targetFolderKey}/${fileName}`,
+      folderPath: `${safeScope}/${targetFolderKey}`,
+      diskPath: `files/orders/${safeScope}/${targetFolderKey}/${fileName}`,
       uploadedBy: currentProfile?.name || 'Użytkownik',
     };
     onAddAttachment(newAtt);
@@ -152,21 +161,23 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
       return;
     }
 
-    // If orderNumber and folderCategory are known, attempt direct download from server route
-    if (orderNumber) {
+    // If orderId or orderNumber and folderCategory are known, attempt direct download from server route
+    if (orderNumber || orderId) {
       const cat = att.folderCategory || targetFolderKey;
-      const downloadEndpoint = `/api/files/download?orderNumber=${encodeURIComponent(
-        orderNumber
-      )}&folderKey=${encodeURIComponent(cat)}&fileName=${encodeURIComponent(att.name)}`;
-      window.open(downloadEndpoint, '_blank');
+      const params = new URLSearchParams();
+      if (orderId) params.set('orderId', orderId);
+      if (orderNumber) params.set('orderNumber', orderNumber);
+      params.set('folderKey', cat);
+      params.set('fileName', att.name);
+      window.open(`/api/files/download?${params.toString()}`, '_blank');
       return;
     }
 
-    // Mock text blob download if nothing else available
+    // Fallback text blob download if nothing else available
     const blob = new Blob(
       [
         `ENCO FLOW - Dokumentacja stacji transformatorowej\nPlik: ${att.name}\nLokalizacja: ${
-          att.diskPath || att.folderPath || 'data_store/uploads/'
+          att.diskPath || att.folderPath || 'files/orders/'
         }\nData utworzenia: ${att.uploadedAt}`,
       ],
       {
@@ -186,7 +197,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
   const handleCopyDiskPath = (att: Attachment) => {
     const path =
       att.diskPath ||
-      `data_store/uploads/${orderNumber ? sanitizePathSegment(orderNumber) : 'PROJEKT'}/${
+      `files/orders/${orderId ? sanitizePathSegment(orderId) : orderNumber ? sanitizePathSegment(orderNumber) : 'PROJEKT'}/${
         att.folderCategory || targetFolderKey
       }/${att.name}`;
     navigator.clipboard.writeText(path);
@@ -215,8 +226,8 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
         <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
           {/* Destination folder indicator */}
           <span
-            title={`Domyślna lokalizacja na dysku: data_store/uploads/${
-              orderNumber ? sanitizePathSegment(orderNumber) : 'PROJEKT'
+            title={`Domyślna lokalizacja: files/orders/${
+              orderId ? sanitizePathSegment(orderId) : orderNumber ? sanitizePathSegment(orderNumber) : 'PROJEKT'
             }/${targetFolderKey}/`}
             className="min-w-0 max-w-full text-[10px] font-mono font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 px-2 py-0.5 rounded border border-slate-200 inline-flex items-center gap-1 cursor-pointer transition-colors"
             onClick={() => onOpenFolderManager && onOpenFolderManager(targetFolderKey)}
@@ -313,7 +324,7 @@ export const AttachmentList: React.FC<AttachmentListProps> = ({
             const folderName = att.folderCategory || targetFolderKey;
             const fullDisk =
               att.diskPath ||
-              `data_store/uploads/${orderNumber ? sanitizePathSegment(orderNumber) : 'PROJEKT'}/${folderName}/${att.name}`;
+              `files/orders/${orderId ? sanitizePathSegment(orderId) : orderNumber ? sanitizePathSegment(orderNumber) : 'PROJEKT'}/${folderName}/${att.name}`;
 
             return (
               <div

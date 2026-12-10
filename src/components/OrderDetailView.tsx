@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Order, OrderItem, ItemStatus, Attachment, DoorOrder } from '../types/enco';
+import { Order, OrderItem, OrderStationRecord, ItemStatus, Attachment, DoorOrder } from '../types/enco';
 import { OrderStatusBadge, ItemStatusBadge } from './StatusBadge';
 import { StatusSwitcher } from './StatusSwitcher';
 import { DepartureBadge } from './DepartureBadge';
@@ -7,6 +7,7 @@ import { ItemDetailsCard } from './ItemDetailsCard';
 import { AttachmentList } from './AttachmentList';
 import { OfferDocumentModal } from './OfferDocumentModal';
 import { OrderFilesModal } from './OrderFilesModal';
+import { StationStructureANPanel } from './StationStructureANPanel';
 import {
   ArrowLeft,
   Building2,
@@ -26,10 +27,20 @@ import {
   FolderOpen,
   HardDrive,
   ArrowUp,
+  Plus,
+  Trash2,
+  Layers,
+  LayoutGrid,
+  ListChecks,
 } from 'lucide-react';
 import { UserRoleProfile, USER_PROFILES, canEditItemType, getItemPermissionHint } from '../types/userRole';
 import { getOrderFieldDepartment } from '../utils/departmentOwnership';
 import { OrderTasksPanel } from './OrderTasksPanel';
+import {
+  createNewStationForOrder,
+  synchronizeOrderStationsAndItems,
+} from '../../shared/domain/stationProjection';
+import { normalizeItemType } from '../../shared/domain/itemRegistry';
 
 interface OrderDetailViewProps {
   order: Order;
@@ -63,12 +74,40 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
   onOrderTasksPanelOpenChange,
 }) => {
   const profile = currentProfile || USER_PROFILES.admin;
+  const normalizedOrder = useMemo(() => synchronizeOrderStationsAndItems(order), [order]);
+  const stations = normalizedOrder.stations || [];
+  const [activeStationId, setActiveStationId] = useState<string>(() => stations[0]?.id || `${order.id}_st_1`);
+  const [stationViewMode, setStationViewMode] = useState<'items' | 'structure_an'>('items');
+  const [isAddingStation, setIsAddingStation] = useState(false);
+  const [newStationCode, setNewStationCode] = useState('');
+  const [newStationName, setNewStationName] = useState('');
+  const [newStationType, setNewStationType] = useState<'BEK' | 'NZ' | ''>('');
+  const [newStationSize, setNewStationSize] = useState('');
+  const [isEditingStation, setIsEditingStation] = useState(false);
+  const [editStationCode, setEditStationCode] = useState('');
+  const [editStationName, setEditStationName] = useState('');
+  const [editStationType, setEditStationType] = useState<'BEK' | 'NZ' | ''>('');
+  const [editStationSize, setEditStationSize] = useState('');
+  const [confirmDeleteStationId, setConfirmDeleteStationId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!stations.some((st) => st.id === activeStationId)) {
+      setActiveStationId(stations[0]?.id || `${normalizedOrder.id}_st_1`);
+    }
+  }, [normalizedOrder.id, stations, activeStationId]);
+
+  const activeStation = useMemo(
+    () => stations.find((st) => st.id === activeStationId) || stations[0],
+    [stations, activeStationId],
+  );
+  const activeItems = activeStation?.items || normalizedOrder.items;
+
   const [itemsFilter, setItemsFilter] = useState<'all' | 'my_scope'>('all');
   const [showHiddenItems, setShowHiddenItems] = useState(false);
-  const hiddenMainPositionTypes = ["OBUDOWA","ROZDZIELNICA_SN","ROZDZIELNICA_NN","TABLICA_POMIAROWA","RPW","MOST","SZAFKA_TELEMECHANIKI","TRANSFORMATOR","TRANSFORMATOR_POTRZEB_WLASNYCH","WSKAZNIKI_ZWARC","RYS_AKCEPTACJA","KOLORY","OPISY","DRZWI","ZAP_SERWISPOL","ZAM_SERWISPOL","ZLECENIE_MONTAZU","ZLECENIE MONTAŻU","ZLECENIE_MONTAŻU","POWYKONAWCZA","DATA_WYJAZDU","DODATKOWE"];
-  const isHiddenMainPosition = (item: OrderItem) => item.status === 'NOT_APPLICABLE' && hiddenMainPositionTypes.includes(item.type);
-  const hiddenItems = order.items.filter(isHiddenMainPosition);
-  const visibleItems = order.items.filter((item) => !isHiddenMainPosition(item));
+  const hiddenMainPositionTypes = new Set(["OBUDOWA","ROZDZIELNICA_SN","ROZDZIELNICA_NN","TABLICA_POMIAROWA","RPW","MOST","SZAFKA_TELEMECHANIKI","TRANSFORMATOR","TRANSFORMATOR_POTRZEB_WLASNYCH","WSKAZNIKI_ZWARC","RYS_AKCEPTACJA","KOLORY","OPISY","DRZWI","ZAP_SERWISPOL","ZAM_SERWISPOL","ZLECENIE_MONTAZU","POWYKONAWCZA","DATA_WYJAZDU","DODATKOWE"]);
+  const isHiddenMainPosition = (item: OrderItem) => item.status === 'NOT_APPLICABLE' && hiddenMainPositionTypes.has(normalizeItemType(item.type));
+  const hiddenItems = activeItems.filter(isHiddenMainPosition);
+  const visibleItems = activeItems.filter((item) => !isHiddenMainPosition(item));
   const [editingGeneralNotes, setEditingGeneralNotes] = useState(false);
   const [generalNotesInput, setGeneralNotesInput] = useState(order.generalNotes);
   const [isTechnicalSheetOpen, setIsTechnicalSheetOpen] = useState(false);
@@ -155,46 +194,141 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
   }), [linkedSNRecords, order.id, order.orderNumber, order.projectName, orderLabelForSN]);
 
   const totalOrderAttachments =
-    (order.attachments?.length || 0) +
-    order.items.reduce((acc, it) => acc + (it.attachments?.length || 0), 0);
+    (normalizedOrder.attachments?.length || 0) +
+    stations.reduce(
+      (stationAcc, st) => stationAcc + st.items.reduce((acc, it) => acc + (it.attachments?.length || 0), 0),
+      0,
+    );
 
-  const handleItemStatusChange = (itemId: string, newStatus: ItemStatus) => {
-    const updatedItems = order.items.map((it) => {
-      if (it.id === itemId) {
-        return {
-          ...it,
-          status: newStatus,
-          completedDate: newStatus === 'READY' && !it.completedDate && it.type !== 'DATA_WYJAZDU' ? new Date().toISOString().split('T')[0] : it.completedDate,
-          updatedAt: new Date().toISOString(),
-        };
-      }
-      return it;
-    });
-
-    onUpdateOrderStatus(order.id, {
-      ...order,
-      items: updatedItems,
+  const emitUpdatedStations = (
+    nextStations: OrderStationRecord[],
+    extraOrderPatch: Partial<Order> = {},
+  ) => {
+    const reindexed = nextStations.map((st, idx) => ({ ...st, positionIndex: idx }));
+    const nextOrder = synchronizeOrderStationsAndItems({
+      ...normalizedOrder,
+      ...extraOrderPatch,
+      stations: reindexed,
+      items: reindexed[0]?.items || normalizedOrder.items,
       updatedAt: new Date().toISOString(),
     });
+    onUpdateOrderStatus(order.id, nextOrder);
+  };
+
+  const updateActiveStationItems = (
+    updater: (items: OrderItem[]) => OrderItem[],
+    extraOrderPatch: Partial<Order> = {},
+  ) => {
+    const targetId = activeStation?.id;
+    const nextStations = stations.map((st) =>
+      st.id === targetId
+        ? {
+            ...st,
+            items: updater(st.items),
+            updatedAt: new Date().toISOString(),
+          }
+        : st,
+    );
+    emitUpdatedStations(nextStations, extraOrderPatch);
+  };
+
+  const handleStationChangeFromAN = (updatedStation: OrderStationRecord) => {
+    const isPrimary = stations[0]?.id === updatedStation.id;
+    const nextStations = stations.map((st) => (st.id === updatedStation.id ? updatedStation : st));
+    emitUpdatedStations(
+      nextStations,
+      isPrimary
+        ? {
+            departureDate: updatedStation.sectionsAN?.N?.dataTransportu ?? normalizedOrder.departureDate,
+            stationSize: updatedStation.stationSize || normalizedOrder.stationSize,
+          }
+        : {},
+    );
+  };
+
+  const handleAddStationToOrder = (e: React.FormEvent) => {
+    e.preventDefault();
+    const created = createNewStationForOrder(normalizedOrder, {
+      positionIndex: stations.length,
+      stationCode: newStationCode.trim() || `ST-${stations.length + 1}`,
+      stationName: newStationName.trim() || `${normalizedOrder.projectName} (${newStationCode.trim() || `ST-${stations.length + 1}`})`,
+      stationType: newStationType,
+      stationSize: newStationSize.trim() || normalizedOrder.stationSize,
+    });
+    const nextStations = [...stations, created];
+    emitUpdatedStations(nextStations);
+    setActiveStationId(created.id);
+    setIsAddingStation(false);
+    setNewStationCode('');
+    setNewStationName('');
+    setNewStationType('');
+    setNewStationSize('');
+  };
+
+  const handleStartEditStation = () => {
+    if (!activeStation) return;
+    setEditStationCode(activeStation.stationCode || '');
+    setEditStationName(activeStation.stationName || '');
+    setEditStationType(activeStation.stationType || '');
+    setEditStationSize(activeStation.stationSize || '');
+    setIsEditingStation(true);
+  };
+
+  const handleSaveEditStation = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeStation) return;
+    const nextStations = stations.map((st) =>
+      st.id === activeStation.id
+        ? {
+            ...st,
+            stationCode: editStationCode.trim() || st.stationCode,
+            stationName: editStationName.trim() || st.stationName,
+            stationType: editStationType,
+            stationSize: editStationSize.trim(),
+            updatedAt: new Date().toISOString(),
+          }
+        : st,
+    );
+    const isPrimary = stations[0]?.id === activeStation.id;
+    emitUpdatedStations(
+      nextStations,
+      isPrimary && editStationSize.trim() ? { stationSize: editStationSize.trim() } : {},
+    );
+    setIsEditingStation(false);
+  };
+
+  const handleDeleteStation = (stationId: string) => {
+    if (stations.length <= 1) return;
+    const nextStations = stations.filter((st) => st.id !== stationId);
+    emitUpdatedStations(nextStations);
+    setConfirmDeleteStationId(null);
+    if (activeStationId === stationId && nextStations[0]) {
+      setActiveStationId(nextStations[0].id);
+    }
+  };
+
+  const handleItemStatusChange = (itemId: string, newStatus: ItemStatus) => {
+    updateActiveStationItems((items) =>
+      items.map((it) => {
+        if (it.id === itemId) {
+          return {
+            ...it,
+            status: newStatus,
+            completedDate: newStatus === 'READY' && !it.completedDate && it.type !== 'DATA_WYJAZDU' ? new Date().toISOString().split('T')[0] : it.completedDate,
+            updatedAt: new Date().toISOString(),
+          };
+        }
+        return it;
+      }),
+    );
   };
 
   const handleUpdateItemNotes = (itemId: string, notes: string) => {
-    const updatedItems = order.items.map((it) => {
-      if (it.id === itemId) {
-        return {
-          ...it,
-          notes,
-          updatedAt: new Date().toISOString(),
-        };
-      }
-      return it;
-    });
-
-    onUpdateOrderStatus(order.id, {
-      ...order,
-      items: updatedItems,
-      updatedAt: new Date().toISOString(),
-    });
+    updateActiveStationItems((items) =>
+      items.map((it) =>
+        it.id === itemId ? { ...it, notes, updatedAt: new Date().toISOString() } : it,
+      ),
+    );
   };
 
   const handleUpdateItemDates = (
@@ -203,92 +337,76 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
     plannedDate: string,
     completedDate: string
   ) => {
-    const updatedItems = order.items.map((it) => {
-      if (it.id === itemId) {
-        return {
-          ...it,
-          orderDate,
-          plannedDate,
-          completedDate,
-          updatedAt: new Date().toISOString(),
-        };
-      }
-      return it;
-    });
-
-    onUpdateOrderStatus(order.id, {
-      ...order,
-      items: updatedItems,
-      departureDate: order.items.some((item) => item.id === itemId && item.type === 'DATA_WYJAZDU') ? plannedDate : order.departureDate,
-      updatedAt: new Date().toISOString(),
-    });
+    const isPrimary = stations[0]?.id === activeStation?.id;
+    const isDepartureItem = activeItems.some((item) => item.id === itemId && item.type === 'DATA_WYJAZDU');
+    updateActiveStationItems(
+      (items) =>
+        items.map((it) =>
+          it.id === itemId
+            ? {
+                ...it,
+                orderDate,
+                plannedDate,
+                completedDate,
+                updatedAt: new Date().toISOString(),
+              }
+            : it,
+        ),
+      isPrimary && isDepartureItem ? { departureDate: plannedDate } : {},
+    );
   };
 
   const handleAddItemAttachment = (itemId: string, attachment: Attachment) => {
-    const updatedItems = order.items.map((it) => {
-      if (it.id === itemId) {
-        return {
-          ...it,
-          attachments: [...(it.attachments || []), attachment],
-          updatedAt: new Date().toISOString(),
-        };
-      }
-      return it;
-    });
-
-    onUpdateOrderStatus(order.id, {
-      ...order,
-      items: updatedItems,
-      updatedAt: new Date().toISOString(),
-    });
+    updateActiveStationItems((items) =>
+      items.map((it) =>
+        it.id === itemId
+          ? {
+              ...it,
+              attachments: [...(it.attachments || []), { ...attachment, stationId: activeStation?.id }],
+              updatedAt: new Date().toISOString(),
+            }
+          : it,
+      ),
+    );
   };
 
   const handleDeleteItemAttachment = (itemId: string, attachmentId: string) => {
-    const updatedItems = order.items.map((it) => {
-      if (it.id === itemId) {
-        return {
-          ...it,
-          attachments: (it.attachments || []).filter((a) => a.id !== attachmentId),
-          updatedAt: new Date().toISOString(),
-        };
-      }
-      return it;
-    });
-
-    onUpdateOrderStatus(order.id, {
-      ...order,
-      items: updatedItems,
-      updatedAt: new Date().toISOString(),
-    });
+    updateActiveStationItems((items) =>
+      items.map((it) =>
+        it.id === itemId
+          ? {
+              ...it,
+              attachments: (it.attachments || []).filter((a) => a.id !== attachmentId),
+              updatedAt: new Date().toISOString(),
+            }
+          : it,
+      ),
+    );
   };
 
   const handleUpdateItemDetails = (itemId: string, details: Record<string, any>) => {
-    const updatedItems = order.items.map((it) => {
-      if (it.id === itemId) {
-        return {
-          ...it,
-          details,
-          updatedAt: new Date().toISOString(),
-        };
-      }
-      return it;
-    });
-
-    onUpdateOrderStatus(order.id, {
-      ...order,
-      items: updatedItems,
-      updatedAt: new Date().toISOString(),
-    });
+    updateActiveStationItems((items) =>
+      items.map((it) =>
+        it.id === itemId
+          ? {
+              ...it,
+              details,
+              updatedAt: new Date().toISOString(),
+            }
+          : it,
+      ),
+    );
   };
 
   const handleAddSwitchgear = (type: 'ROZDZIELNICA_SN' | 'ROZDZIELNICA_NN') => {
     const now = new Date().toISOString();
-    const matchingItems = order.items.filter((item) => item.type === type);
+    const matchingItems = activeItems.filter((item) => item.type === type);
     const number = matchingItems.length + 1;
     const isSN = type === 'ROZDZIELNICA_SN';
     const newItem: OrderItem = {
       id: `item-${type.toLowerCase()}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       orderId: order.id,
+      stationId: activeStation?.id,
       type,
       name: `${isSN ? 'ROZDZIELNICA SN' : 'ROZDZIELNICA NN'} ${number}`,
       shortName: `${isSN ? 'SN' : 'NN'} ${number}`,
@@ -300,38 +418,47 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
       createdAt: now,
       updatedAt: now,
     };
-    const updatedItems = [...order.items];
-    const lastMatchingIndex = updatedItems.reduce(
-      (lastIndex, item, index) => item.type === type ? index : lastIndex,
-      -1
-    );
-    updatedItems.splice(lastMatchingIndex + 1, 0, newItem);
-    onUpdateOrderStatus(order.id, {
-      ...order,
-      items: updatedItems,
-      updatedAt: now,
+    updateActiveStationItems((items) => {
+      const updatedItems = [...items];
+      const lastMatchingIndex = updatedItems.reduce(
+        (lastIndex, item, index) => item.type === type ? index : lastIndex,
+        -1
+      );
+      updatedItems.splice(lastMatchingIndex + 1, 0, newItem);
+      return updatedItems;
     });
   };
 
   const handleAddOrderAttachment = (attachment: Attachment) => {
     onUpdateOrderStatus(order.id, {
-      ...order,
-      attachments: [...(order.attachments || []), attachment],
+      ...normalizedOrder,
+      attachments: [...(normalizedOrder.attachments || []), attachment],
       updatedAt: new Date().toISOString(),
     });
   };
 
   const handleDeleteOrderAttachment = (attachmentId: string) => {
-    onUpdateOrderStatus(order.id, {
-      ...order,
-      attachments: (order.attachments || []).filter((a) => a.id !== attachmentId),
+    const matchesAtt = (a: Attachment) => a.id === attachmentId || a.name === attachmentId;
+    const nextStations = stations.map((st) => ({
+      ...st,
+      items: st.items.map((it) => ({
+        ...it,
+        attachments: (it.attachments || []).filter((a) => !matchesAtt(a)),
+      })),
+    }));
+    const nextOrder = synchronizeOrderStationsAndItems({
+      ...normalizedOrder,
+      stations: nextStations,
+      items: nextStations[0]?.items || normalizedOrder.items,
+      attachments: (normalizedOrder.attachments || []).filter((a) => !matchesAtt(a)),
       updatedAt: new Date().toISOString(),
     });
+    onUpdateOrderStatus(order.id, nextOrder);
   };
 
   const handleSaveGeneralNotes = () => {
     onUpdateOrderStatus(order.id, {
-      ...order,
+      ...normalizedOrder,
       generalNotes: generalNotesInput,
       updatedAt: new Date().toISOString(),
     });
@@ -345,16 +472,20 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
     }
   };
 
-  const readyItemsCount = order.items.filter((i) => i.status === 'READY').length;
-  const inProgressItemsCount = order.items.filter((i) => i.status === 'IN_PROGRESS').length;
-  const orderedItemsCount = order.items.filter((i) => i.status === 'ORDERED').length;
-  const problemItemsCount = order.items.filter((i) => i.status === 'PROBLEM').length;
-  const notOrderedCount = order.items.filter((i) => i.status === 'NOT_ORDERED').length;
+  const handleJumpToItemCard = (itemType: string) => {
+    setStationViewMode('items');
+    window.setTimeout(() => scrollToItem(itemType), 60);
+  };
+
+  const readyItemsCount = activeItems.filter((i) => i.status === 'READY').length;
+  const inProgressItemsCount = activeItems.filter((i) => i.status === 'IN_PROGRESS').length;
+  const orderedItemsCount = activeItems.filter((i) => i.status === 'ORDERED').length;
+  const problemItemsCount = activeItems.filter((i) => i.status === 'PROBLEM').length;
   const orderNumberOwner = getOrderFieldDepartment('orderNumber');
   const clientOwner = getOrderFieldDepartment('client');
   const projectOwner = getOrderFieldDepartment('projectName');
   const departureOwner = getOrderFieldDepartment('departureDate');
-  const actualDepartureDate = order.items.find((item) => item.type === 'DATA_WYJAZDU')?.completedDate || '';
+  const actualDepartureDate = activeItems.find((item) => item.type === 'DATA_WYJAZDU')?.completedDate || '';
 
   return (
     <div className="flex flex-col items-stretch gap-4 lg:flex-row lg:items-start">
@@ -559,13 +690,15 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
           {/* Project-level documentation */}
           <div className="bg-white p-3.5 rounded-lg border border-slate-200">
             <AttachmentList
-              attachments={order.attachments || []}
+              attachments={normalizedOrder.attachments || []}
               onAddAttachment={handleAddOrderAttachment}
               onDeleteAttachment={handleDeleteOrderAttachment}
               title="Główna dokumentacja projektu"
               readOnly={!profile.canEditAll}
               canDownload={profile.canDownload}
-              orderNumber={order.orderNumber}
+              orderId={normalizedOrder.id}
+              stationId={activeStation?.id}
+              orderNumber={normalizedOrder.orderNumber}
               folderCategory="01_Dokumentacja_Glowna"
               currentProfile={profile}
               onOpenFolderManager={(fKey) => {
@@ -576,13 +709,277 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
           </div>
         </div>
 
-        {/* POZIOM 2 — KAFLE WSZYSTKICH ELEMENTÓW (SZYBKI PRZEGLĄD I ZMIANA STATUSÓW) */}
+        {/* Multi-Station ZL Switcher & View Mode (Elementy vs Struktura A–N) */}
+        <div className="px-6 py-4 bg-slate-100/80 border-b border-slate-200 space-y-3">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-600 mr-1">
+                <Layers className="w-3.5 h-3.5 text-blue-600" />
+                Stacje w ZL ({stations.length}):
+              </span>
+              {stations.map((st) => {
+                const stReady = st.items.filter((it) => it.status === 'READY').length;
+                const stTotal = st.items.length;
+                const isSelected = st.id === activeStation?.id;
+                return (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveStationId(st.id);
+                      setIsEditingStation(false);
+                      setConfirmDeleteStationId(null);
+                    }}
+                    className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-slate-900 text-white border-slate-900 font-bold shadow-xs'
+                        : 'bg-white text-slate-700 border-slate-300 hover:border-blue-400 hover:text-slate-900'
+                    }`}
+                  >
+                    <span className="font-mono">{st.stationCode}</span>
+                    <span className="max-w-[160px] truncate">{st.stationName}</span>
+                    <span className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${isSelected ? 'bg-slate-700 text-blue-200' : 'bg-slate-100 text-slate-600'}`}>
+                      {stReady}/{stTotal}
+                    </span>
+                  </button>
+                );
+              })}
+
+              {(profile.canCreateOrders || profile.canEditOrderMetadata || profile.canEditAll) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewStationCode(`ST-${stations.length + 1}`);
+                    setNewStationName(`${normalizedOrder.projectName} (ST-${stations.length + 1})`);
+                    setNewStationSize(normalizedOrder.stationSize);
+                    setIsAddingStation((v) => !v);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-dashed border-blue-400 bg-white px-2.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-50 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Dodaj stację do ZL</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setStationViewMode('items')}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-semibold cursor-pointer transition-colors ${
+                    stationViewMode === 'items'
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  <span>Elementy ({visibleItems.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStationViewMode('structure_an')}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-semibold cursor-pointer transition-colors ${
+                    stationViewMode === 'structure_an'
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <ListChecks className="w-3.5 h-3.5" />
+                  <span>Struktura A–N stacji</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {activeStation && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 bg-white rounded-lg border border-slate-200 px-3 py-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono font-bold text-slate-900">{activeStation.stationCode}</span>
+                <span className="font-semibold text-slate-800">{activeStation.stationName}</span>
+                {activeStation.stationType && (
+                  <span className="font-mono text-[11px] bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded">
+                    {activeStation.stationType}
+                  </span>
+                )}
+                {activeStation.stationSize && (
+                  <span className="font-mono text-[11px] text-slate-600">{activeStation.stationSize}</span>
+                )}
+              </div>
+
+              {(profile.canEditOrderMetadata || profile.canEditAll) && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleStartEditStation}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    <Edit2 className="w-3 h-3" />
+                    <span>Edytuj dane stacji</span>
+                  </button>
+                  {stations.length > 1 && (
+                    confirmDeleteStationId === activeStation.id ? (
+                      <div className="inline-flex items-center gap-1.5 rounded-md border border-rose-300 bg-rose-50 px-2 py-1">
+                        <span className="text-[11px] font-semibold text-rose-800">Usunąć stację {activeStation.stationCode}?</span>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteStation(activeStation.id)}
+                          className="rounded bg-rose-600 px-2 py-0.5 text-[11px] font-bold text-white hover:bg-rose-700 cursor-pointer"
+                        >
+                          Potwierdź
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteStationId(null)}
+                          className="rounded px-1.5 py-0.5 text-[11px] text-slate-600 hover:text-slate-900 cursor-pointer"
+                        >
+                          Anuluj
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteStationId(activeStation.id)}
+                        className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Usuń stację</span>
+                      </button>
+                    )
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {isAddingStation && (
+            <form onSubmit={handleAddStationToOrder} className="rounded-lg border border-blue-200 bg-white p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">Kod stacji</label>
+                <input
+                  type="text"
+                  required
+                  value={newStationCode}
+                  onChange={(e) => setNewStationCode(e.target.value)}
+                  placeholder="ST-2"
+                  className="w-full text-xs px-2.5 py-1.5 border border-slate-300 rounded-md font-mono"
+                />
+              </div>
+              <div className="lg:col-span-2">
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">Nazwa stacji</label>
+                <input
+                  type="text"
+                  required
+                  value={newStationName}
+                  onChange={(e) => setNewStationName(e.target.value)}
+                  placeholder="np. Stacja Trafo nr 2"
+                  className="w-full text-xs px-2.5 py-1.5 border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">Typ / Rozmiar</label>
+                <div className="flex gap-1.5">
+                  <select
+                    value={newStationType}
+                    onChange={(e) => setNewStationType(e.target.value as 'BEK' | 'NZ' | '')}
+                    className="text-xs px-2 py-1.5 border border-slate-300 rounded-md bg-white"
+                  >
+                    <option value="">Typ</option>
+                    <option value="BEK">BEK</option>
+                    <option value="NZ">NZ</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={newStationSize}
+                    onChange={(e) => setNewStationSize(e.target.value)}
+                    placeholder="BEK 250/350"
+                    className="w-full text-xs px-2.5 py-1.5 border border-slate-300 rounded-md"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button type="submit" className="px-3 py-1.5 rounded-md bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 cursor-pointer">
+                  Dodaj stację
+                </button>
+                <button type="button" onClick={() => setIsAddingStation(false)} className="px-2.5 py-1.5 text-xs text-slate-600 hover:text-slate-900 cursor-pointer">
+                  Anuluj
+                </button>
+              </div>
+            </form>
+          )}
+
+          {isEditingStation && activeStation && (
+            <form onSubmit={handleSaveEditStation} className="rounded-lg border border-slate-300 bg-white p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">Kod stacji</label>
+                <input
+                  type="text"
+                  required
+                  value={editStationCode}
+                  onChange={(e) => setEditStationCode(e.target.value)}
+                  className="w-full text-xs px-2.5 py-1.5 border border-slate-300 rounded-md font-mono"
+                />
+              </div>
+              <div className="lg:col-span-2">
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">Nazwa stacji</label>
+                <input
+                  type="text"
+                  required
+                  value={editStationName}
+                  onChange={(e) => setEditStationName(e.target.value)}
+                  className="w-full text-xs px-2.5 py-1.5 border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">Typ / Rozmiar</label>
+                <div className="flex gap-1.5">
+                  <select
+                    value={editStationType}
+                    onChange={(e) => setEditStationType(e.target.value as 'BEK' | 'NZ' | '')}
+                    className="text-xs px-2 py-1.5 border border-slate-300 rounded-md bg-white"
+                  >
+                    <option value="">Typ</option>
+                    <option value="BEK">BEK</option>
+                    <option value="NZ">NZ</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={editStationSize}
+                    onChange={(e) => setEditStationSize(e.target.value)}
+                    className="w-full text-xs px-2.5 py-1.5 border border-slate-300 rounded-md"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button type="submit" className="px-3 py-1.5 rounded-md bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer">
+                  Zapisz stację
+                </button>
+                <button type="button" onClick={() => setIsEditingStation(false)} className="px-2.5 py-1.5 text-xs text-slate-600 hover:text-slate-900 cursor-pointer">
+                  Anuluj
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+
+        {/* POZIOM 2 — KAFLE WSZYSTKICH ELEMENTÓW LUB STRUKTURA A–N */}
+        {stationViewMode === 'structure_an' && activeStation ? (
+          <div className="p-6">
+            <StationStructureANPanel
+              order={normalizedOrder}
+              station={activeStation}
+              currentProfile={profile}
+              onChangeStation={handleStationChangeFromAN}
+              onJumpToItemCard={handleJumpToItemCard}
+            />
+          </div>
+        ) : (
         <div className="p-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
-                  Elementy stacji transformatorowej ({visibleItems.length})
+                  Elementy stacji {activeStation ? activeStation.stationCode : ''} ({visibleItems.length})
                 </h2>
                 {!profile.canEditAll && profile.id !== 'ogolny' && (
                   <span className={`text-[10px] font-bold px-2 py-0.5 rounded text-white ${profile.badgeBg}`}>
@@ -798,14 +1195,16 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
             })}
           </div>
         </div>
+        )}
       </div>
 
       {/* POZIOM 3 — SZCZEGÓŁY POSZCZEGÓLNYCH ELEMENTÓW (PRZEWIJANIE W DÓŁ) */}
+      {stationViewMode === 'items' && (
       <div className="space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-200">
           <div>
             <h2 className="text-base font-bold text-slate-900">
-              Szczegółowe informacje o elementach
+              Szczegółowe informacje o elementach ({activeStation?.stationCode || 'ST-1'})
             </h2>
             <p className="text-xs text-slate-500">
               Parametry techniczne, planowane terminy, uwagi montażowe i pliki dokumentacji
@@ -831,12 +1230,12 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
         {/* List of full item cards */}
         <div className="space-y-4">
           {visibleItems.map((item) => {
-            const isLastSNItem = item.type === 'ROZDZIELNICA_SN' && !order.items.slice(order.items.findIndex((entry) => entry.id === item.id) + 1).some((entry) => entry.type === 'ROZDZIELNICA_SN');
-            const isLastNNItem = item.type === 'ROZDZIELNICA_NN' && !order.items.slice(order.items.findIndex((entry) => entry.id === item.id) + 1).some((entry) => entry.type === 'ROZDZIELNICA_NN');
-            const itemIndex = order.items.findIndex((entry) => entry.id === item.id);
+            const itemIndex = activeItems.findIndex((entry) => entry.id === item.id);
+            const isLastSNItem = item.type === 'ROZDZIELNICA_SN' && !activeItems.slice(itemIndex + 1).some((entry) => entry.type === 'ROZDZIELNICA_SN');
+            const isLastNNItem = item.type === 'ROZDZIELNICA_NN' && !activeItems.slice(itemIndex + 1).some((entry) => entry.type === 'ROZDZIELNICA_NN');
             return (
-            <div key={item.id} id={itemIndex === order.items.findIndex((entry) => entry.type === item.type) ? `item-section-${item.type}` : `item-section-${item.type}-${item.id}`} className="space-y-2">
-            {item.type === 'ROZDZIELNICA_SN' && order.items.find((entry) => entry.type === 'ROZDZIELNICA_SN')?.id === item.id && linkedSNRecordsForOrder.length > 0 && (
+            <div key={item.id} id={itemIndex === activeItems.findIndex((entry) => entry.type === item.type) ? `item-section-${item.type}` : `item-section-${item.type}-${item.id}`} className="space-y-2">
+            {item.type === 'ROZDZIELNICA_SN' && activeItems.find((entry) => entry.type === 'ROZDZIELNICA_SN')?.id === item.id && linkedSNRecordsForOrder.length > 0 && (
               <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-xs font-bold uppercase tracking-wide text-blue-900">
@@ -875,8 +1274,10 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
             )}
             <ItemDetailsCard
               item={item}
-              orderItems={order.items}
-              orderNumber={order.orderNumber}
+              orderItems={activeItems}
+              orderId={normalizedOrder.id}
+              stationId={activeStation?.id}
+              orderNumber={normalizedOrder.orderNumber}
               doorOrders={doorOrders}
               onStatusChange={(newStatus) => handleItemStatusChange(item.id, newStatus)}
               onUpdateNotes={(notes) => handleUpdateItemNotes(item.id, notes)}
@@ -891,7 +1292,7 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
               }
               onNavigateToDoorModule={onNavigateToDoorModule}
               onCreateDoorOrderForStation={() =>
-                onCreateDoorOrder && onCreateDoorOrder(order.orderNumber, `${order.stationSize} ${order.projectName}`)
+                onCreateDoorOrder && onCreateDoorOrder(normalizedOrder.orderNumber, `${activeStation?.stationSize || normalizedOrder.stationSize} ${activeStation?.stationName || normalizedOrder.projectName}`)
               }
               currentProfile={profile}
               onOpenFolderManager={(fKey) => {
@@ -920,8 +1321,10 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
           })}
         </div>
       </div>
+      )}
 
-      </div>\n      {showBackToTop && (
+      </div>
+      {showBackToTop && (
         <button
           type="button"
           onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
@@ -935,16 +1338,16 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
       )}
 
       <OrderTasksPanel
-        orderId={order.id}
-        orderNumber={order.orderNumber}
-        projectName={order.projectName}
-        client={order.client}
+        orderId={normalizedOrder.id}
+        orderNumber={normalizedOrder.orderNumber}
+        projectName={normalizedOrder.projectName}
+        client={normalizedOrder.client}
         currentProfile={profile}
         onOpenChange={handleTasksPanelOpenChange}
       />
 
       <OfferDocumentModal
-        order={order}
+        order={normalizedOrder}
         isOpen={isTechnicalSheetOpen}
         onClose={() => setIsTechnicalSheetOpen(false)}
         canDownload={profile.canDownload}
@@ -954,13 +1357,14 @@ export const OrderDetailView: React.FC<OrderDetailViewProps> = ({
       <OrderFilesModal
         isOpen={isOrderFilesModalOpen}
         onClose={() => setIsOrderFilesModalOpen(false)}
-        orderNumber={order.orderNumber}
-        projectName={order.projectName}
+        orderId={normalizedOrder.id}
+        stationId={activeStation?.id}
+        orderNumber={normalizedOrder.orderNumber}
+        projectName={normalizedOrder.projectName}
         currentProfile={profile}
         initialFolderKey={selectedFolderForModal}
         onAttachmentAdded={(att) => {
-          // If attachment belongs to an item folder, add to that item, otherwise to order
-          const matchedItem = order.items.find((it) => {
+          const matchedItem = activeItems.find((it) => {
             if (att.folderCategory === '02_Obudowa_Betonowa' && it.type === 'OBUDOWA') return true;
             if (att.folderCategory === '03_Rozdzielnica_SN' && it.type === 'ROZDZIELNICA_SN') return true;
             if (att.folderCategory === '04_Rozdzielnica_NN' && it.type === 'ROZDZIELNICA_NN') return true;

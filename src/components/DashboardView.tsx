@@ -26,6 +26,7 @@ import {
   Shield,
   Lock,
   Truck,
+  Table2,
 } from 'lucide-react';
 import { UserRoleProfile, USER_PROFILES, canEditItemType } from '../types/userRole';
 
@@ -38,6 +39,7 @@ interface DashboardViewProps {
   doorOrders?: DoorOrder[];
   onOpenDoorModule?: () => void;
   onOpenLoadingPlan?: () => void;
+  onOpenMaterialSchedule?: () => void;
   currentProfile?: UserRoleProfile;
 }
 
@@ -53,6 +55,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   doorOrders,
   onOpenDoorModule,
   onOpenLoadingPlan,
+  onOpenMaterialSchedule,
   currentProfile,
 }) => {
 const profile = currentProfile || USER_PROFILES.admin;
@@ -207,6 +210,35 @@ const profile = currentProfile || USER_PROFILES.admin;
           </p>
         </div>
       </div>
+
+      {/* Widok 2 — Zestawienie techniczno-materiałowe Quick Access Strip */}
+      {onOpenMaterialSchedule && (
+        <div
+          onClick={onOpenMaterialSchedule}
+          className="bg-slate-900 text-white rounded-xl p-3 sm:p-3.5 px-4 sm:px-5 border border-slate-700 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer hover:border-blue-500/60 transition-all group"
+        >
+          <div className="flex items-center gap-3">
+            <div className="p-2 rounded-lg bg-blue-600/25 text-blue-300 border border-blue-500/30 shrink-0">
+              <Table2 className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="text-xs font-bold text-white flex items-center gap-2 flex-wrap">
+                <span>Widok 2: Zestawienie techniczno-materiałowe (16 kolumn)</span>
+                <span className="px-1.5 py-0.5 bg-blue-500/20 text-blue-200 text-[10px] font-mono rounded border border-blue-400/30">
+                  Wspólne źródło danych
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-300 mt-0.5">
+                Tabela realizacyjna: wyjazd, SN, wkładki, drzwi, nN, szafka, przekładniki, CPZ/SZK, most, pokrywy, kombajn i eksport CSV.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-blue-300 group-hover:text-white transition-colors self-end sm:self-auto shrink-0">
+            <span>Otwórz zestawienie</span>
+            <ChevronRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+          </div>
+        </div>
+      )}
 
       {/* Plan Załadunków Mini Dashboard Quick Access Strip */}
       {onOpenLoadingPlan && (
@@ -428,14 +460,34 @@ const profile = currentProfile || USER_PROFILES.admin;
       ) : (
         <div className="space-y-3">
           {filteredOrders.map((order) => {
-            const hasProblem = order.items.some((i) => i.status === 'PROBLEM');
-            const readyCount = order.items.filter((i) => i.status === 'READY').length;
-            const inProgressCount = order.items.filter((i) => i.status === 'IN_PROGRESS').length;
-            const orderedCount = order.items.filter((i) => i.status === 'ORDERED').length;
-            const notOrderedCount = order.items.filter((i) => i.status === 'NOT_ORDERED').length;
-            const problemCount = order.items.filter((i) => i.status === 'PROBLEM').length;
-            const totalCount = order.items.length;
+            const stations = order.stations && order.stations.length > 0 ? order.stations : null;
+            const summaryItems = stations ? stations.flatMap((st) => st.items) : order.items;
+            const hasProblem = summaryItems.some((i) => i.status === 'PROBLEM');
+            const readyCount = summaryItems.filter((i) => i.status === 'READY').length;
+            const inProgressCount = summaryItems.filter((i) => i.status === 'IN_PROGRESS').length;
+            const orderedCount = summaryItems.filter((i) => i.status === 'ORDERED').length;
+            const notOrderedCount = summaryItems.filter((i) => i.status === 'NOT_ORDERED').length;
+            const problemCount = summaryItems.filter((i) => i.status === 'PROBLEM').length;
+            const totalCount = summaryItems.length;
             const percentReady = totalCount > 0 ? Math.round((readyCount / totalCount) * 100) : 0;
+
+            const obudowaItem = order.items.find((i) => i.type === 'OBUDOWA');
+            const trafoItem = order.items.find((i) => i.type === 'TRANSFORMATOR');
+            const obudowaSummary = [obudowaItem?.details?.typObudowy, obudowaItem?.details?.rozmiar || order.stationSize].filter(Boolean).join(' · ');
+            const trafoSummary = trafoItem?.details?.mocKVA ? `${trafoItem.details.mocKVA} kVA` : '';
+            const pyskowiceCount = summaryItems.filter((i) => {
+              const d = i.details || {};
+              return Boolean(
+                d.wPyskowicach ||
+                d.snWPyskowicach ||
+                d.nnWPyskowicach ||
+                d.mostSNPyskowicach ||
+                d.szafkaWPyskowicach ||
+                d.pokrywyNNSaWPyskowicach ||
+                d.pokrywySNSaWPyskowicach ||
+                d.wkladkiSNSaWPyskowicach
+              );
+            }).length;
 
             return (
               <div
@@ -460,13 +512,30 @@ const profile = currentProfile || USER_PROFILES.admin;
                         <h2 className="text-base font-bold text-slate-900 group-hover:text-blue-600 transition-colors">
                           {order.projectName}
                         </h2>
+                        {stations && stations.length > 1 && (
+                          <span className="text-[11px] font-mono font-semibold text-blue-800 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
+                            {stations.length} stacje w ZL
+                          </span>
+                        )}
                       </div>
                       <span className="text-slate-300 hidden sm:inline">|</span>
-                      <div className="flex items-center gap-1.5 text-xs text-slate-600">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
                         <Building2 className="w-3.5 h-3.5 text-slate-500" />
                         <span className="font-semibold text-slate-800">{order.client}</span>
                         <span className="text-slate-300">·</span>
-                        <span className="font-mono text-slate-700">{order.stationSize}</span>
+                        <span className="font-mono text-slate-700">{obudowaSummary || order.stationSize}</span>
+                        {trafoSummary && (
+                          <>
+                            <span className="text-slate-300">·</span>
+                            <span className="font-mono text-slate-600">Trafo {trafoSummary}</span>
+                          </>
+                        )}
+                        {pyskowiceCount > 0 && (
+                          <>
+                            <span className="text-slate-300">·</span>
+                            <span className="text-emerald-700 font-medium">Pyskowice: {pyskowiceCount}</span>
+                          </>
+                        )}
                       </div>
                     </div>
 
@@ -484,7 +553,9 @@ const profile = currentProfile || USER_PROFILES.admin;
                   <div className="mt-3.5 space-y-2.5">
                     <div className="flex items-center justify-between text-xs text-slate-600">
                       <div className="flex items-center gap-3">
-                        <span className="font-bold text-slate-800">Kompletacja stacji:</span>
+                        <span className="font-bold text-slate-800">
+                          {stations && stations.length > 1 ? `Kompletacja zlecenia (${stations.length} stacje):` : 'Kompletacja stacji:'}
+                        </span>
                         <span className="font-mono tabular-nums font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200">
                           {readyCount}/{totalCount} gotowe ({percentReady}%)
                         </span>

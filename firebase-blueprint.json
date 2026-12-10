@@ -1,0 +1,140 @@
+{
+  "entities": {
+    "UserProfilePublic": {
+      "title": "UserProfilePublic",
+      "description": "Publiczne dane konta użytkownika ENCO Flow bez danych wrażliwych (PII).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Identyfikator UID użytkownika."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Wyświetlana nazwa pracownika."
+        },
+        "departments": {
+          "type": "array",
+          "description": "Lista przypisanych działów (max 5)."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Czy konto jest aktywne."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Znacznik czasu utworzenia."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Znacznik czasu ostatniej aktualizacji."
+        }
+      },
+      "required": ["ownerId", "displayName", "departments", "active", "createdAt", "updatedAt"]
+    },
+    "UserProfilePrivate": {
+      "title": "UserProfilePrivate",
+      "description": "Izolowane dane prywatne użytkownika (PII).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Identyfikator UID właściciela."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 180,
+          "description": "Służbowy adres e-mail."
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 40,
+          "description": "Login systemowy."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Znacznik czasu aktualizacji."
+        }
+      },
+      "required": ["ownerId", "email", "username", "updatedAt"]
+    },
+    "SystemMeta": {
+      "title": "SystemMeta",
+      "description": "Metadane instalacji środowiska ENCO Flow.",
+      "type": "object",
+      "properties": {
+        "installationId": {
+          "type": "string",
+          "description": "Unikalny identyfikator instalacji."
+        },
+        "schemaVersion": {
+          "type": "string",
+          "description": "Aktualna wersja migracji schematu."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Czas aktualizacji metadanych."
+        }
+      },
+      "required": ["installationId", "schemaVersion", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Niemodyfikowalny wpis dziennika audytu.",
+      "type": "object",
+      "properties": {
+        "actorId": {
+          "type": "string",
+          "description": "UID użytkownika wykonującego akcję."
+        },
+        "actionType": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Kod zdarzenia audytowego."
+        },
+        "entityType": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Typ obiektu objętego zdarzeniem."
+        },
+        "entityId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Identyfikator obiektu."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Czas zdarzenia po stronie serwera."
+        }
+      },
+      "required": ["actorId", "actionType", "entityType", "entityId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfilePublic" },
+      "description": "Publiczne profile pracowników ENCO Flow."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserProfilePrivate" },
+      "description": "Izolowane dane prywatne użytkownika (PII)."
+    },
+    "/system_meta/{docId}": {
+      "schema": { "$ref": "#/entities/SystemMeta" },
+      "description": "Metadane instalacji (tylko odczyt/zapis dla administratora)."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Dziennik audytu (append-only, brak edycji i usuwania)."
+    }
+  }
+}

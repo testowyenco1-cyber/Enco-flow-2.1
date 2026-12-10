@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, ArrowUpDown, CalendarDays, CheckCircle2, ClipboardList, LoaderCircle, RefreshCw, Search, UserRound, Users } from 'lucide-react';
-import type { AuthDepartmentId } from '../types/auth';
+import { AUTH_DEPARTMENTS, DEPARTMENT_LABELS, type AuthDepartmentId } from '../types/auth';
 import type { EncoTask, EncoTaskStatus } from '../types/tasks';
 import { fetchTasks, updateTaskStatus } from '../services/taskService';
 import { UserRoleProfile, USER_PROFILES } from '../types/userRole';
@@ -19,17 +19,8 @@ interface Props {
 
 const DEPARTMENTS: Array<{ value: DepartmentFilter; label: string }> = [
   { value: 'all', label: 'Wszystkie działy' },
-  { value: 'dzial_handlowy', label: 'Dział Handlowy' },
-  { value: 'logistyka', label: 'Logistyka' },
-  { value: 'pyskowice', label: 'Produkcja – Pyskowice' },
-  { value: 'plochocinska', label: 'Produkcja – Płochocińska' },
+  ...AUTH_DEPARTMENTS.map((dept) => ({ value: dept.id as DepartmentFilter, label: dept.label })),
 ];
-const DEPARTMENT_LABELS: Record<AuthDepartmentId, string> = {
-  dzial_handlowy: 'Dział Handlowy',
-  logistyka: 'Logistyka',
-  pyskowice: 'Pyskowice',
-  plochocinska: 'Płochocińska',
-};
 const STATUS_LABELS: Record<EncoTaskStatus, string> = { todo: 'Do wykonania', in_progress: 'W toku', done: 'Wykonane' };
 
 function dateLabel(value: string): string {
@@ -46,6 +37,7 @@ function isOverdue(task: EncoTask): boolean {
 }
 function defaultDepartment(profile: UserRoleProfile): DepartmentFilter {
   if (profile.id === 'dzial_handlowy') return 'dzial_handlowy';
+  if (profile.id === 'techniczny') return 'techniczny';
   if (profile.id === 'logistyka') return 'logistyka';
   if (profile.id === 'pyskowice') return 'pyskowice';
   if (profile.id === 'plochocinska') return 'plochocinska';

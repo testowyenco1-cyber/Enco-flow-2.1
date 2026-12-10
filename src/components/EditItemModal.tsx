@@ -16,6 +16,7 @@ import { StatusSwitcher } from './StatusSwitcher';
 import { ObudowaForm, ObudowaFormData } from './ObudowaForm';
 import { UserRoleProfile, USER_PROFILES, canEditItemType, getItemPermissionHint } from '../types/userRole';
 import { DEPARTMENT_OWNERS, getDepartmentsForItemType, getFieldDepartment } from '../utils/departmentOwnership';
+import { validateItemForReady } from '../../shared/domain/itemRegistry';
 
 interface EditItemModalProps {
   item: OrderItem | null;
@@ -53,9 +54,12 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
   });
   const [snCatalogMessage, setSnCatalogMessage] = useState<string | null>(null);
   const [snCatalogError, setSnCatalogError] = useState<string | null>(null);
+  const [readyValidationError, setReadyValidationError] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen && item) {
+      setReadyValidationError(null);
+      setSnError(null);
       setStatus(item.status);
       setOrderDate(item.orderDate || '');
       setPlannedDate(item.plannedDate || '');
@@ -328,15 +332,8 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-
-    if (item.type === 'MOST' && status === 'READY') {
-      const firstHead = String(details.glowicaStrona1 || '').trim();
-      const secondHead = String(details.glowicaStrona2 || '').trim();
-      if (!firstHead || !secondHead) {
-        window.alert('Most kablowy oznaczony jako gotowy wymaga wpisania typu głowicy po obu stronach.');
-        return;
-      }
-    }
+    setReadyValidationError(null);
+    setSnError(null);
 
     if (item.type === 'ROZDZIELNICA_SN') {
       const activeModel = details.model || details.typRozdzielnicy || '';
@@ -370,6 +367,17 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
         snWPyskowicach: details.snWPyskowicach === true || details.snWPyskowicach === 'true',
       };
 
+      if (status === 'READY') {
+        const readyCheck = validateItemForReady(
+          { ...item, details: finalDetails, status },
+          isSavedCombination ? snCatalog.modelsByProducer : undefined,
+        );
+        if (!readyCheck.valid) {
+          setReadyValidationError(readyCheck.error || 'Uzupełnij wymagane pola przed oznaczeniem jako gotowe.');
+          return;
+        }
+      }
+
       onSave({
         ...item,
         status,
@@ -393,6 +401,14 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
         dataGotowosci: readyDate,
       };
 
+      if (status === 'READY') {
+        const readyCheck = validateItemForReady({ ...item, details: finalDetails, status });
+        if (!readyCheck.valid) {
+          setReadyValidationError(readyCheck.error || 'Uzupełnij wymagane pola obudowy przed oznaczeniem jako gotowe.');
+          return;
+        }
+      }
+
       onSave({
         ...item,
         status,
@@ -408,6 +424,14 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
       });
       onClose();
       return;
+    }
+
+    if (status === 'READY') {
+      const readyCheck = validateItemForReady({ ...item, details, status });
+      if (!readyCheck.valid) {
+        setReadyValidationError(readyCheck.error || 'Uzupełnij wymagane pola przed oznaczeniem jako gotowe.');
+        return;
+      }
     }
 
     onSave({
@@ -476,12 +500,32 @@ export const EditItemModal: React.FC<EditItemModalProps> = ({
             </label>
             <StatusSwitcher
               currentStatus={status}
-              onChange={setStatus}
+              onChange={(nextStatus) => {
+                setReadyValidationError(null);
+                setStatus(nextStatus);
+              }}
               variant="segmented"
               readOnly={isReadOnly}
               readOnlyNotice={permHint.reason}
             />
           </div>
+
+          {readyValidationError && (
+            <div role="alert" className="flex shrink-0 items-start justify-between gap-2 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-900">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>{readyValidationError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReadyValidationError(null)}
+                className="font-bold text-rose-700 hover:text-rose-950 px-1 cursor-pointer"
+                aria-label="Zamknij komunikat walidacji"
+              >
+                ×
+              </button>
+            </div>
+          )}
 
           {departmentOwners.length > 0 && (
             <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5">

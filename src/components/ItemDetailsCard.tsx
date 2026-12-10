@@ -35,11 +35,14 @@ import {
 } from 'lucide-react';
 import { UserRoleProfile, USER_PROFILES, canEditItemType, getItemPermissionHint } from '../types/userRole';
 import { getSummaryFieldDepartment } from '../utils/departmentOwnership';
+import { validateItemForReady } from '../../shared/domain/itemRegistry';
 
 interface ItemDetailsCardProps {
   item: OrderItem;
   orderItems?: OrderItem[];
+  orderId?: string;
   orderNumber: string;
+  stationId?: string;
   doorOrders?: DoorOrder[];
   onStatusChange: (newStatus: ItemStatus) => void;
   onUpdateNotes: (notes: string) => void;
@@ -57,7 +60,9 @@ interface ItemDetailsCardProps {
 export const ItemDetailsCard: React.FC<ItemDetailsCardProps> = ({
   item,
   orderItems = [],
+  orderId,
   orderNumber,
+  stationId,
   doorOrders = [],
   onStatusChange,
   onUpdateNotes,
@@ -90,6 +95,8 @@ export const ItemDetailsCard: React.FC<ItemDetailsCardProps> = ({
   const [newSnModel, setNewSnModel] = useState('');
   const [snCatalogError, setSnCatalogError] = useState('');
   const [snCatalogBusy, setSnCatalogBusy] = useState(false);
+  const [readyValidationError, setReadyValidationError] = useState<string | null>(null);
+  const [confirmRemoveSn, setConfirmRemoveSn] = useState<{ kind: 'producer' | 'model'; producer: string; model?: string } | null>(null);
 
   useEffect(() => {
     if (item.type !== 'ROZDZIELNICA_SN') return;
@@ -128,7 +135,8 @@ export const ItemDetailsCard: React.FC<ItemDetailsCardProps> = ({
     setOrderDateInput(item.orderDate || '');
     setPlannedDateInput(item.plannedDate || '');
     setCompletedDateInput(item.completedDate || '');
-  }, [item.notes, item.orderDate, item.plannedDate, item.completedDate]);
+    setReadyValidationError(null);
+  }, [item.id, item.notes, item.orderDate, item.plannedDate, item.completedDate, item.details]);
 
   const handleSaveNotes = () => {
     onUpdateNotes(notesInput);
@@ -193,13 +201,21 @@ export const ItemDetailsCard: React.FC<ItemDetailsCardProps> = ({
   };
 
   const handleDeleteSnProducer = (producer: string) => {
-    if (!window.confirm(`Usunąć producenta „${producer}” wraz ze wszystkimi przypisanymi modelami ze słownika? Dane zapisane w istniejących zleceniach nie zostaną usunięte.`)) return;
-    void saveSnCatalogAction({ action: 'removeProducer', producer });
+    setConfirmRemoveSn({ kind: 'producer', producer });
   };
 
   const handleDeleteSnModel = (producer: string, model: string) => {
-    if (!window.confirm(`Usunąć model „${model}” producenta „${producer}” ze słownika? Dane zapisane w istniejących zleceniach nie zostaną usunięte.`)) return;
-    void saveSnCatalogAction({ action: 'removeModel', producer, model });
+    setConfirmRemoveSn({ kind: 'model', producer, model });
+  };
+
+  const confirmDeleteSnAction = () => {
+    if (!confirmRemoveSn) return;
+    if (confirmRemoveSn.kind === 'producer') {
+      void saveSnCatalogAction({ action: 'removeProducer', producer: confirmRemoveSn.producer });
+    } else if (confirmRemoveSn.model) {
+      void saveSnCatalogAction({ action: 'removeModel', producer: confirmRemoveSn.producer, model: confirmRemoveSn.model });
+    }
+    setConfirmRemoveSn(null);
   };
 
   const handleUpdateSNProducer = (newProducer: string) => {
@@ -700,163 +716,14 @@ export const ItemDetailsCard: React.FC<ItemDetailsCardProps> = ({
   }
 
   const handleValidatedStatusChange = (newStatus: ItemStatus) => {
+    setReadyValidationError(null);
     if (newStatus === 'READY') {
-      const d = item.details || {};
-      const requiredByType: Record<string, { key: string; label: string }[]> = {
-        ROZDZIELNICA_SN: [
-          { key: 'producent', label: 'Producent rozdzielnicy SN' },
-          { key: 'model', label: 'Model rozdzielnicy SN' },
-          { key: 'liczbaPol', label: 'Liczba pól rozdzielnicy SN' },
-          { key: 'konfiguracjaPol', label: 'Konfiguracja pól SN' },
-        ],
-        ROZDZIELNICA_NN: [
-          { key: 'typRozdzielnicy', label: 'Typ rozdzielnicy NN' },
-          { key: 'iloscPol', label: 'Liczba pól rozdzielnicy NN' },
-        ],
-        MOST: [
-          { key: 'glowicaStrona1', label: 'Głowica — strona 1' },
-          { key: 'glowicaStrona2', label: 'Głowica — strona 2' },
-        ],
-        RYS_AKCEPTACJA: [
-          { key: 'dataWyslania', label: 'Data wysłania rysunków' },
-          { key: 'dataAkceptacji', label: 'Data akceptacji rysunków' },
-        ],
-        KOLORY: [
-          { key: 'kolorObudowy', label: 'Kolor obudowy' },
-          { key: 'kolorDrzwi', label: 'Kolor drzwi' },
-        ],
-        OPISY: [
-          { key: 'wymaganeOpisy', label: 'Wymagane opisy' },
-          { key: 'sposobWykonania', label: 'Sposób wykonania opisów' },
-        ],
-        DRZWI: [
-          { key: 'ilosc', label: 'Liczba drzwi' },
-          { key: 'typ', label: 'Typ drzwi' },
-          { key: 'lokalizacja', label: 'Lokalizacja drzwi' },
-        ],
-        ZAP_SERWISPOL: [
-          { key: 'dataZapytania', label: 'Data zapytania SERWISPOL' },
-          { key: 'zakresUslugi', label: 'Zakres usługi SERWISPOL' },
-        ],
-        ZAP_JK: [
-          { key: 'dataZapytania', label: 'Data zapytania JK' },
-          { key: 'zakresUslugi', label: 'Zakres usługi JK' },
-        ],
-        ZAM_SERWISPOL: [
-          { key: 'dataZamowienia', label: 'Data zamówienia SERWISPOL' },
-          { key: 'zakresUslugi', label: 'Zakres zamówionej usługi SERWISPOL' },
-          { key: 'uzgodnionyTermin', label: 'Uzgodniony termin SERWISPOL' },
-        ],
-        ZAM_JK: [
-          { key: 'dataZamowienia', label: 'Data zamówienia JK' },
-          { key: 'zakresUslugi', label: 'Zakres zamówionej usługi JK' },
-          { key: 'uzgodnionyTermin', label: 'Uzgodniony termin JK' },
-        ],
-        ZLECENIE_MONTAZU: [
-          { key: 'zakresMontazu', label: 'Zakres montażu' },
-          { key: 'dataZlecenia', label: 'Data zlecenia montażu' },
-        ],
-        SZAFKA_TELEMECHANIKI: [
-          { key: 'typ', label: 'Typ szafki telemechaniki' },
-          { key: 'wyposazenie', label: 'Wyposażenie szafki telemechaniki' },
-          { key: 'typSterownika', label: 'Typ sterownika' },
-        ],
-        TABLICA_POMIAROWA: [
-          { key: 'kategoria', label: 'Kategoria tablicy pomiarowej' },
-        ],
-        RPW: [
-          { key: 'kategoria', label: 'Kategoria RPW' },
-        ],
-        TRANSFORMATOR: [
-          { key: 'typ', label: 'Typ / model transformatora' },
-          { key: 'mocKVA', label: 'Moc znamionowa transformatora (kVA)' },
-        ],
-        TRANSFORMATOR_POTRZEB_WLASNYCH: [
-          { key: 'va', label: 'Moc transformatora potrzeb własnych (VA)' },
-        ],
-        WSKAZNIKI_ZWARC: [
-          { key: 'typ', label: 'Typ wskaźników zwarć' },
-          { key: 'ilosc', label: 'Liczba wskaźników zwarć' },
-        ],
-        POWYKONAWCZA: [
-          { key: 'statusDokumentacji', label: 'Status dokumentacji powykonawczej' },
-          { key: 'dataZakonczenia', label: 'Data gotowości dokumentacji powykonawczej' },
-        ],
-        OBUDOWA: [
-          { key: 'typObudowy', label: 'Typ obudowy (BEK/NZ)' },
-          { key: 'rozmiar', label: 'Rozmiar stacji' },
-          { key: 'szerokosc', label: 'Szerokość obudowy' },
-          { key: 'glebokosc', label: 'Głębokość obudowy' },
-          { key: 'wysokosc', label: 'Wysokość obudowy' },
-        ],
-        DATA_WYJAZDU: [
-          { key: 'dataTransportu', label: 'Data transportu / załadunku' },
-          { key: 'przewoznik', label: 'Przewoźnik' },
-          { key: 'adresDostawy', label: 'Adres dostawy' },
-        ],
-        DODATKOWE: [
-          { key: 'opis', label: 'Opis dodatkowego elementu' },
-          { key: 'specyfikacja', label: 'Specyfikacja dodatkowego elementu' },
-        ],
-      };
-      const required = requiredByType[item.type] || [];
-      const valueForKey = (key: string): any => {
-        switch (key) {
-          case 'liczbaPol': return d.liczbaPol ?? d.iloscPol ?? '';
-          case 'iloscPol': return d.iloscPol ?? d.liczbaPol ?? '';
-          case 'model': return d.model || d.typRozdzielnicy || '';
-          case 'typRozdzielnicy':
-            return item.type === 'ROZDZIELNICA_NN'
-              ? (d.typRozdzielnicy || d.typ || '')
-              : (d.typRozdzielnicy || '');
-          default: return d[key];
-        }
-      };
-      const missing = required.filter(({ key }) => {
-        const value = valueForKey(key);
-        return typeof value === 'string'
-          ? value.trim() === ''
-          : value === null || value === undefined;
-      });
-      if (missing.length > 0) {
-        window.alert(
-          `Nie można potwierdzić gotowości elementu „${item.name}”. Uzupełnij wymagane pola:\n\n• ${missing.map(({ label }) => label).join('\n• ')}`
+      const check = validateItemForReady(item, snCatalog.modelsByProducer);
+      if (!check.valid) {
+        setReadyValidationError(
+          check.error || `Nie można potwierdzić gotowości elementu „${item.name}”. Uzupełnij wymagane pola.`,
         );
         return;
-      }
-
-      const positiveNumberFields: Record<string, { key: string; label: string }[]> = {
-        ROZDZIELNICA_SN: [{ key: 'liczbaPol', label: 'Liczba pól rozdzielnicy SN' }],
-        ROZDZIELNICA_NN: [{ key: 'iloscPol', label: 'Liczba pól rozdzielnicy NN' }],
-        DRZWI: [{ key: 'ilosc', label: 'Liczba drzwi' }],
-        WSKAZNIKI_ZWARC: [{ key: 'ilosc', label: 'Liczba wskaźników zwarć' }],
-        TRANSFORMATOR: [{ key: 'mocKVA', label: 'Moc znamionowa transformatora (kVA)' }],
-        TRANSFORMATOR_POTRZEB_WLASNYCH: [{ key: 'va', label: 'Moc transformatora potrzeb własnych (VA)' }],
-        OBUDOWA: [
-          { key: 'szerokosc', label: 'Szerokość obudowy' },
-          { key: 'glebokosc', label: 'Głębokość obudowy' },
-          { key: 'wysokosc', label: 'Wysokość obudowy' },
-        ],
-      };
-      const invalidNumbers = (positiveNumberFields[item.type] || []).filter(({ key }) => {
-        const value = valueForKey(key);
-        const numberText = String(value ?? '').trim().replace(/\s*(?:kVA|VA)\s*$/i, '').replace(',', '.').trim();
-        const number = typeof value === 'number' ? value : Number(numberText);
-        const mustBeInteger = ['liczbaPol', 'iloscPol', 'iloscGlowic', 'ilosc'].includes(key);
-        return !Number.isFinite(number) || number <= 0 || (mustBeInteger && !Number.isInteger(number));
-      });
-      if (invalidNumbers.length > 0) {
-        window.alert(
-          `Nie można potwierdzić gotowości elementu „${item.name}”. Sprawdź poprawność pól liczbowych:\n\n• ${invalidNumbers.map(({ label }) => label).join('\n• ')}`
-        );
-        return;
-      }
-      if (item.type === 'ROZDZIELNICA_SN') {
-        const combo = validateSNCombination(d.producent || '', d.model || d.typRozdzielnicy || '', snCatalog.modelsByProducer);
-        if (!combo.isValid) {
-          window.alert(combo.error || 'Wybierz poprawnego producenta i model rozdzielnicy SN.');
-          return;
-        }
       }
     }
     onStatusChange(newStatus);
@@ -1019,6 +886,23 @@ export const ItemDetailsCard: React.FC<ItemDetailsCardProps> = ({
                   </div>
                   <p className="text-[11px] text-slate-500 mt-1">{producerVal ? `Model zostanie dodany do: ${producerVal}` : 'Najpierw wybierz producenta powyżej.'}</p>
                 </div>
+                {confirmRemoveSn && (
+                  <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-900 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      {confirmRemoveSn.kind === 'producer'
+                        ? `Usunąć producenta „${confirmRemoveSn.producer}” wraz z modelami ze słownika? Istniejące zlecenia zachowają zapisane dane.`
+                        : `Usunąć model „${confirmRemoveSn.model}” producenta „${confirmRemoveSn.producer}” ze słownika?`}
+                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button type="button" onClick={confirmDeleteSnAction} className="rounded bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-rose-700 cursor-pointer">
+                        Potwierdź usunięcie
+                      </button>
+                      <button type="button" onClick={() => setConfirmRemoveSn(null)} className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">
+                        Anuluj
+                      </button>
+                    </div>
+                  </div>
+                )}
                 {snCatalogError && <p role="alert" className="text-xs text-rose-700">{snCatalogError}</p>}
                 {snCatalogBusy && <p className="text-xs text-slate-500">Zapisywanie słownika…</p>}
               </div>
@@ -1479,6 +1363,24 @@ export const ItemDetailsCard: React.FC<ItemDetailsCardProps> = ({
         </div>
       </div>
 
+      {/* Inline READY validation feedback */}
+      {readyValidationError && (
+        <div role="alert" className="mx-5 mt-3 flex items-start justify-between gap-3 rounded-lg border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-900">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <span>{readyValidationError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setReadyValidationError(null)}
+            className="text-rose-700 hover:text-rose-950 font-bold px-1 cursor-pointer"
+            aria-label="Zamknij komunikat walidacji"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
       {/* Body */}
       {!isCompact && <div className="p-5 space-y-4">
         {/* Technical Details Section */}
@@ -1630,7 +1532,10 @@ export const ItemDetailsCard: React.FC<ItemDetailsCardProps> = ({
             title={`Załączniki (${item.shortName})`}
             readOnly={!canEdit || !profile.canDownload}
             canDownload={profile.canDownload}
+            orderId={orderId || item.orderId}
             orderNumber={orderNumber}
+            stationId={stationId || item.stationId}
+            itemId={item.id}
             itemType={item.type}
             currentProfile={profile}
             onOpenFolderManager={onOpenFolderManager}

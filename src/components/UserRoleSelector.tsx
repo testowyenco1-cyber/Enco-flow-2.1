@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, KeyRound, LogOut, ShieldCheck, UserRound, Users } from 'lucide-react';
-import type { AuthUser } from '../types/auth';
+import { ChevronDown, KeyRound, LogOut, Server, ShieldCheck, UserRound, Users } from 'lucide-react';
+import { DEPARTMENT_LABELS, type AuthUser } from '../types/auth';
 import type { UserRoleProfile } from '../types/userRole';
 
 interface UserRoleSelectorProps {
@@ -8,10 +8,11 @@ interface UserRoleSelectorProps {
   currentProfile: UserRoleProfile;
   onLogout: () => void;
   onOpenUserAdmin: () => void;
+  onOpenSystemAdmin?: () => void;
 }
 
 export const UserRoleSelector: React.FC<UserRoleSelectorProps> = ({
-  currentUser, currentProfile, onLogout, onOpenUserAdmin,
+  currentUser, currentProfile, onLogout, onOpenUserAdmin, onOpenSystemAdmin,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -27,12 +28,7 @@ export const UserRoleSelector: React.FC<UserRoleSelectorProps> = ({
   const departmentNames = currentUser.isAdmin
     ? ['Administrator systemu']
     : currentUser.departments.length
-      ? currentUser.departments.map((id) => ({
-          dzial_handlowy: 'Dział Handlowy',
-          logistyka: 'Logistyka',
-          pyskowice: 'Produkcja – Pyskowice',
-          plochocinska: 'Produkcja – Płochocińska',
-        }[id]))
+      ? currentUser.departments.map((id) => DEPARTMENT_LABELS[id] || id)
       : ['Tylko podgląd — brak przypisanych działów'];
 
   return (
@@ -69,10 +65,18 @@ export const UserRoleSelector: React.FC<UserRoleSelectorProps> = ({
             </div>
           </div>
           {currentUser.isAdmin && (
-            <button type="button" onClick={() => { setIsOpen(false); onOpenUserAdmin(); }}
-              className="flex w-full items-center gap-2.5 px-4 py-3 text-left text-xs font-bold text-blue-300 transition hover:bg-slate-800 hover:text-blue-200">
-              <Users className="h-4 w-4" /> Panel administratora — konta i uprawnienia
-            </button>
+            <>
+              <button type="button" onClick={() => { setIsOpen(false); onOpenUserAdmin(); }}
+                className="flex w-full items-center gap-2.5 px-4 py-3 text-left text-xs font-bold text-blue-300 transition hover:bg-slate-800 hover:text-blue-200">
+                <Users className="h-4 w-4" /> Panel administratora — konta i uprawnienia
+              </button>
+              {onOpenSystemAdmin && (
+                <button type="button" onClick={() => { setIsOpen(false); onOpenSystemAdmin(); }}
+                  className="flex w-full items-center gap-2.5 px-4 py-3 text-left text-xs font-bold text-emerald-300 transition hover:bg-slate-800 hover:text-emerald-200">
+                  <Server className="h-4 w-4" /> Diagnostyka, audyt i kopie zapasowe
+                </button>
+              )}
+            </>
           )}
           <div className="border-t border-slate-800 pt-1">
             <button type="button" onClick={() => { setIsOpen(false); onLogout(); }}

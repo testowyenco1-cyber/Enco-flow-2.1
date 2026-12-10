@@ -1,0 +1,202 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function isValidUserPublic(data) {
+      return data.keys().hasAll(['ownerId', 'displayName', 'departments', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'displayName', 'departments', 'active', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.displayName is string
+        && data.displayName.size() >= 2
+        && data.displayName.size() <= 100
+        && data.departments is list
+        && data.departments.size() <= 5
+        && (data.departments.size() == 0 || (
+          data.departments[0] is string
+          && data.departments.hasOnly(['dzial_handlowy', 'techniczny', 'logistyka', 'pyskowice', 'plochocinska'])
+        ))
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data) {
+      return data.keys().hasAll(['ownerId', 'email', 'username', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'email', 'username', 'updatedAt'])
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 180
+        && data.username is string
+        && data.username.size() >= 3
+        && data.username.size() <= 40
+        && data.username.matches('^[a-z0-9._\\-]+$')
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSystemMeta(data) {
+      return data.keys().hasAll(['installationId', 'schemaVersion', 'updatedAt'])
+        && data.keys().hasOnly(['installationId', 'schemaVersion', 'updatedAt'])
+        && data.installationId is string
+        && data.installationId.size() >= 8
+        && data.installationId.size() <= 128
+        && data.schemaVersion is string
+        && data.schemaVersion.size() >= 1
+        && data.schemaVersion.size() <= 64
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actorId', 'actionType', 'entityType', 'entityId', 'createdAt'])
+        && data.keys().hasOnly(['actorId', 'actionType', 'entityType', 'entityId', 'createdAt'])
+        && data.actorId is string
+        && isValidId(data.actorId)
+        && data.actionType is string
+        && data.actionType.size() >= 2
+        && data.actionType.size() <= 80
+        && data.entityType is string
+        && data.entityType.size() >= 2
+        && data.entityType.size() <= 60
+        && data.entityId is string
+        && data.entityId.size() >= 1
+        && data.entityId.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    // Publiczne profile użytkowników (bez PII)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidUserPublic(incoming())
+        && (isOwner(userId) || isAdmin())
+        && incoming().ownerId == userId
+        && (isAdmin() || (incoming().departments.size() == 0 && incoming().active == true))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUserPublic(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+
+      // Izolowane dane prywatne (PII)
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if isSignedIn() && isValidId(userId) && (existing().ownerId == request.auth.uid || isAdmin());
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(docId)
+          && isValidUserPrivate(incoming())
+          && (isOwner(userId) || isAdmin())
+          && incoming().ownerId == userId
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(docId)
+          && isValidUserPrivate(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin()
+            || (
+              isOwner(userId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isValidId(userId) && isValidId(docId) && isAdmin();
+      }
+    }
+
+    // Rejestr administratorów (wyłącznie do odczytu własnego statusu lub przez admina; zarządzany serwerowo)
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+
+    // Metadane instalacji
+    match /system_meta/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin() && existing().installationId is string;
+
+      allow create: if isAdmin()
+        && isValidId(docId)
+        && isValidSystemMeta(incoming())
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(docId)
+        && isValidSystemMeta(incoming())
+        && incoming().installationId == existing().installationId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['schemaVersion', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // Niemodyfikowalny dziennik audytu (append-only)
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && (isAdmin() || (isSignedIn() && existing().actorId == request.auth.uid));
+      allow list: if isSignedIn() && (isAdmin() || existing().actorId == request.auth.uid);
+
+      allow create: if isVerified()
+        && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().actorId == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+  }
+}

@@ -23,9 +23,13 @@ import {
   setServerDoorOrdersSnapshot,
   fetchDoorOrdersFromServer,
   saveDoorOrdersToServer,
+  getLastServerSaveError,
+  clearLastServerSaveError,
 } from './services/storageService';
+import { synchronizeOrderStationsAndItems } from '../shared/domain/stationProjection';
 import { Header } from './components/Header';
 import { DashboardView } from './components/DashboardView';
+import { MaterialScheduleView } from './components/MaterialScheduleView';
 import { DashboardModuleView } from './components/DashboardModuleView';
 import { ActionDashboardView } from './components/ActionDashboardView';
 import { OrderDetailView } from './components/OrderDetailView';
@@ -38,6 +42,9 @@ import { EditOrderModal } from './components/EditOrderModal';
 import { EditItemModal } from './components/EditItemModal';
 import { AuthScreen } from './components/AuthScreen';
 import { UserManagementModal } from './components/UserManagementModal';
+import { AdminSystemModal } from './components/AdminSystemModal';
+import { SystemHealthBanner } from './components/SystemHealthBanner';
+import { fetchPublicHealth, type PublicHealthStatus } from './services/systemService';
 import type { AuthUser } from './types/auth';
 import { getBootstrapStatus, getCurrentAuthUser, logout as logoutAuth } from './services/authService';
 import { profileForAuthUser } from './utils/authUserProfile';
@@ -114,9 +121,10 @@ function AppWorkspace({ authUser, onLogout, onRefreshAuthUser }: AppWorkspacePro
   }, [sidebarOpen]);
   const [currentPath, setCurrentPath] = useState(() => window.location.pathname);
   const [archiveSearch, setArchiveSearch] = useState('');
-  const [activeModule, setActiveModule] = useState<'orders' | 'doors' | 'sn' | 'calendar' | 'actions' | 'dashboard' | 'documents'>(() => {
+  const [activeModule, setActiveModule] = useState<'orders' | 'material' | 'doors' | 'sn' | 'calendar' | 'actions' | 'dashboard' | 'documents'>(() => {
     const path = window.location.pathname;
     if (path === '/dashboard') return 'dashboard';
+    if (path === '/zestawienie') return 'material';
     if (path === '/dzialania') return 'actions';
     if (path === '/kalendarz') return 'calendar';
     if (path === '/rozdzielnice-sn') return 'sn';
@@ -146,6 +154,11 @@ function AppWorkspace({ authUser, onLogout, onRefreshAuthUser }: AppWorkspacePro
       setActiveModule('dashboard');
       setSelectedOrderId(null);
       sessionStorage.setItem('enco_active_module', 'dashboard');
+      sessionStorage.removeItem('enco_selected_order_id');
+    } else if (path === '/zestawienie') {
+      setActiveModule('material');
+      setSelectedOrderId(null);
+      sessionStorage.setItem('enco_active_module', 'material');
       sessionStorage.removeItem('enco_selected_order_id');
     } else if (path === '/dzialania') {
       setActiveModule('actions');
@@ -190,6 +203,9 @@ function AppWorkspace({ authUser, onLogout, onRefreshAuthUser }: AppWorkspacePro
       if (path === '/dashboard') {
         setActiveModule('dashboard');
         setSelectedOrderId(null);
+      } else if (path === '/zestawienie') {
+        setActiveModule('material');
+        setSelectedOrderId(null);
       } else if (path === '/dzialania') {
         setActiveModule('actions');
         setSelectedOrderId(null);
@@ -219,6 +235,7 @@ function AppWorkspace({ authUser, onLogout, onRefreshAuthUser }: AppWorkspacePro
   // Uprawnienia są wyliczane z konta zalogowanego po stronie serwera.
   const currentProfile = useMemo(() => profileForAuthUser(authUser), [authUser]);
   const [isUserManagementOpen, setIsUserManagementOpen] = useState(false);
+  const [isSystemAdminOpen, setIsSystemAdminOpen] = useState(false);
 
   // Modals state
   const [isNewOrderModalOpen, setIsNewOrderModalOpen] = useState(false);
@@ -342,9 +359,27 @@ function AppWorkspace({ authUser, onLogout, onRefreshAuthUser }: AppWorkspacePro
   };
 
   const handleSaveOrderChanges = async (orderToSave: Order): Promise<boolean> => {
-    const latestOrders = ordersRef.current.map((current) => current.id === orderToSave.id ? orderToSave : current);
+    const previous = ordersRef.current.find((current) => current.id === orderToSave.id);
+    let candidate = orderToSave;
+    if (
+      previous &&
+      candidate.stations &&
+      candidate.stations.length > 0 &&
+      candidate.stations === previous.stations &&
+      candidate.items !== previous.items
+    ) {
+      candidate = {
+        ...candidate,
+        stations: [
+          { ...candidate.stations[0], items: candidate.items },
+          ...candidate.stations.slice(1),
+        ],
+      };
+    }
+    const normalized = synchronizeOrderStationsAndItems(candidate);
+    const latestOrders = ordersRef.current.map((current) => current.id === normalized.id ? normalized : current);
     updateOrdersState(latestOrders);
-    showToast(`Zmiany w zleceniu ${orderToSave.orderNumber} zatwierdzono lokalnie. Aby wysłać je na serwer, użyj przycisku „Zapisz zmiany” w lewym panelu.`, 'info');
+    showToast(`Zmiany w zleceniu ${normalized.orderNumber} zatwierdzono lokalnie. Aby wysłać je na serwer, użyj przycisku „Zapisz zmiany” w lewym panelu.`, 'info');
     return true;
   };
 
@@ -367,6 +402,7 @@ function AppWorkspace({ authUser, onLogout, onRefreshAuthUser }: AppWorkspacePro
   const handleSaveAllChanges = async () => {
     if (isSavingChanges || !hasPendingChanges) return;
     setIsSavingChanges(true);
+    clearLastServerSaveError();
     const ordersAtClick = orders;
     const doorsAtClick = doorOrders;
     const snChangesAtClick = snPendingChangesRef.current;
@@ -396,7 +432,13 @@ function AppWorkspace({ authUser, onLogout, onRefreshAuthUser }: AppWorkspacePro
           showToast('Wszystkie zmiany zapisane na serwerze.', 'success');
         }
       } else {
-        showToast('Nie udało się zapisać wszystkich zmian. Niezapisane dane pozostały lokalnie — spróbuj ponownie.', 'warning');
+        const serverErr = getLastServerSaveError();
+        showToast(
+          serverErr
+            ? `${serverErr} Niezapisane dane pozostały lokalnie.`
+            : 'Nie udało się zapisać wszystkich zmian. Niezapisane dane pozostały lokalnie — spróbuj ponownie.',
+          'warning',
+        );
       }
     } finally {
       setIsSavingChanges(false);
@@ -480,21 +522,29 @@ function AppWorkspace({ authUser, onLogout, onRefreshAuthUser }: AppWorkspacePro
     const now = new Date().toISOString();
     const departureItem = updatedOrder.items.find((item) => item.type === 'DATA_WYJAZDU');
     const plannedDate = updatedOrder.departureDate ?? departureItem?.plannedDate ?? '';
-    const syncedItems = updatedOrder.items.map((item) => item.type === 'DATA_WYJAZDU'
+    const syncedPrimaryItems = updatedOrder.items.map((item) => item.type === 'DATA_WYJAZDU'
       ? {
           ...item,
           plannedDate,
           updatedAt: item.plannedDate !== plannedDate ? now : item.updatedAt,
         }
       : item);
-    const computedStatus = calculateOrderStatus(syncedItems);
-    const orderWithStatus: Order = {
+
+    const existingStations = Array.isArray(updatedOrder.stations) && updatedOrder.stations.length > 0
+      ? updatedOrder.stations.map((st, idx) =>
+          idx === 0
+            ? { ...st, items: syncedPrimaryItems }
+            : st,
+        )
+      : undefined;
+
+    const orderWithStatus = synchronizeOrderStationsAndItems({
       ...updatedOrder,
       departureDate: plannedDate,
-      items: syncedItems,
-      status: computedStatus,
+      items: syncedPrimaryItems,
+      stations: existingStations,
       updatedAt: now,
-    };
+    });
 
     const newOrders = orders.map((o) => (o.id === orderId ? orderWithStatus : o));
     updateOrdersState(newOrders);
@@ -520,13 +570,24 @@ function AppWorkspace({ authUser, onLogout, onRefreshAuthUser }: AppWorkspacePro
           ? { ...item, plannedDate: updatedFields.departureDate!, updatedAt: new Date().toISOString() }
           : item)
       : current.items;
-    const updated: Order = {
+    const syncedStations = current.stations && current.stations.length > 0
+      ? [
+          {
+            ...current.stations[0],
+            items: syncedItems,
+            stationSize: updatedFields.stationSize ?? current.stations[0].stationSize,
+          },
+          ...current.stations.slice(1),
+        ]
+      : current.stations;
+    const updated = synchronizeOrderStationsAndItems({
       ...current,
       ...updatedFields,
       items: syncedItems,
+      stations: syncedStations,
       orderNumber: normalizedOrderNumber,
       updatedAt: new Date().toISOString(),
-    };
+    });
 
     void handleSaveOrderChanges(updated);
     showToast(`Zaktualizowano dane zlecenia ${updated.orderNumber}`, 'info');
@@ -559,22 +620,33 @@ function AppWorkspace({ authUser, onLogout, onRefreshAuthUser }: AppWorkspacePro
   const handleSaveEditedItem = (updatedItem: OrderItem) => {
     if (!selectedOrder) return;
 
-    const updatedItems = selectedOrder.items.map((i) =>
-      i.id === updatedItem.id ? updatedItem : i
-    );
+    const currentNormalized = synchronizeOrderStationsAndItems(selectedOrder);
+    const targetStationId =
+      updatedItem.stationId ||
+      currentNormalized.stations?.find((st) => st.items.some((i) => i.id === updatedItem.id))?.id ||
+      currentNormalized.stations?.[0]?.id;
 
-    const computedStatus = calculateOrderStatus(updatedItems);
-    const updatedOrder: Order = {
-      ...selectedOrder,
-      items: updatedItems,
-      departureDate: updatedItem.type === 'DATA_WYJAZDU' ? (updatedItem.plannedDate ?? '') : selectedOrder.departureDate,
-      status: computedStatus,
+    const nextStations = (currentNormalized.stations || []).map((st) => {
+      if (st.id !== targetStationId) return st;
+      return {
+        ...st,
+        items: st.items.map((i) => (i.id === updatedItem.id ? { ...updatedItem, stationId: st.id } : i)),
+        updatedAt: new Date().toISOString(),
+      };
+    });
+
+    const isPrimaryStation = currentNormalized.stations?.[0]?.id === targetStationId;
+    const updatedOrder = synchronizeOrderStationsAndItems({
+      ...currentNormalized,
+      stations: nextStations,
+      items: nextStations[0]?.items || currentNormalized.items,
+      departureDate:
+        isPrimaryStation && updatedItem.type === 'DATA_WYJAZDU'
+          ? (updatedItem.plannedDate ?? '')
+          : currentNormalized.departureDate,
       updatedAt: new Date().toISOString(),
-    };
+    });
 
-    // Zatwierdzenie formularza aktualizuje wyłącznie lokalny stan.
-    // Wysłanie zmian na serwer następuje dopiero po kliknięciu
-    // przycisku „Zapisz zmiany” przy odpowiednim elemencie.
     const updatedOrders = orders.map((order) =>
       order.id === updatedOrder.id ? updatedOrder : order
     );
@@ -684,21 +756,29 @@ function AppWorkspace({ authUser, onLogout, onRefreshAuthUser }: AppWorkspacePro
         problemCount={problemOrdersCount}
         actionOrders={activeOrders}
         activeModule={activeModule}
-        onSelectModule={(mod) => navigate(mod === 'dashboard' ? '/dashboard' : mod === 'actions' ? '/dzialania' : mod === 'doors' ? '/drzwi' : mod === 'sn' ? '/rozdzielnice-sn' : mod === 'calendar' ? '/kalendarz' : mod === 'documents' ? '/dokumenty' : '/zlecenia')}
+        onSelectModule={(mod) => navigate(mod === 'dashboard' ? '/dashboard' : mod === 'material' ? '/zestawienie' : mod === 'actions' ? '/dzialania' : mod === 'doors' ? '/drzwi' : mod === 'sn' ? '/rozdzielnice-sn' : mod === 'calendar' ? '/kalendarz' : mod === 'documents' ? '/dokumenty' : '/zlecenia')}
         doorOrdersCount={doorOrders.length}
         doorOverdueCount={doorOverdueCount}
         currentProfile={currentProfile}
         authUser={authUser}
         onLogout={onLogout}
         onOpenUserAdmin={() => setIsUserManagementOpen(true)}
+        onOpenSystemAdmin={() => setIsSystemAdminOpen(true)}
       />
 
       {/* Main Viewport */}
       <main className={`flex-1 w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 transition-[padding] duration-200 ${sidebarOpen ? 'lg:pl-[clamp(236px,calc(16vw+16px),296px)]' : ''} ${
-        selectedOrder ? (orderTasksPanelOpen ? 'max-w-full lg:pr-[363px]' : 'max-w-full lg:pr-3') : activeModule === 'doors' ? 'max-w-full 2xl:max-w-[1800px]' : 'max-w-[1800px]'
+        selectedOrder ? (orderTasksPanelOpen ? 'max-w-full lg:pr-[363px]' : 'max-w-full lg:pr-3') : activeModule === 'doors' || activeModule === 'material' ? 'max-w-full 2xl:max-w-[1800px]' : 'max-w-[1800px]'
       }`}>
         {activeModule === 'dashboard' ? (
           <DashboardModuleView orders={activeOrders} onSelectOrder={handleSelectOrder} />
+        ) : activeModule === 'material' ? (
+          <MaterialScheduleView
+            orders={activeOrders}
+            doorOrders={doorOrders}
+            onSelectOrder={handleSelectOrder}
+            onBackToOrders={() => navigate('/zlecenia')}
+          />
         ) : activeModule === 'actions' ? (
           <ActionDashboardErrorBoundary onGoToOrders={() => navigate('/zlecenia')}>
             <ActionDashboardView
@@ -811,6 +891,7 @@ function AppWorkspace({ authUser, onLogout, onRefreshAuthUser }: AppWorkspacePro
             onFilterTabChange={setFilterTab}
             doorOrders={doorOrders}
             onOpenDoorModule={() => navigate('/drzwi')}
+            onOpenMaterialSchedule={() => navigate('/zestawienie')}
             currentProfile={currentProfile}
           />
         )}
@@ -854,7 +935,13 @@ function AppWorkspace({ authUser, onLogout, onRefreshAuthUser }: AppWorkspacePro
 
       <EditItemModal
         item={editingItem}
-        orderItems={selectedOrder?.items || []}
+        orderItems={
+          selectedOrder?.stations?.find(
+            (st) => st.id === editingItem?.stationId || st.items.some((i) => i.id === editingItem?.id),
+          )?.items ||
+          selectedOrder?.items ||
+          []
+        }
         doorOrders={doorOrders}
         isOpen={Boolean(editingItem)}
         onClose={() => {
@@ -898,6 +985,15 @@ function AppWorkspace({ authUser, onLogout, onRefreshAuthUser }: AppWorkspacePro
         onUsersChanged={onRefreshAuthUser}
       />
 
+      <AdminSystemModal
+        isOpen={isSystemAdminOpen}
+        onClose={() => setIsSystemAdminOpen(false)}
+        onDataRestored={() => {
+          onRefreshAuthUser();
+          void refreshDataFromServer({ discardPending: true });
+        }}
+      />
+
       {/* Toast Notification */}
       {toastMessage && (
         <div className="fixed bottom-6 right-6 z-50 flex items-center gap-2.5 px-4 py-3 bg-slate-900 text-white text-xs font-semibold rounded-lg shadow-xl border border-slate-800 animate-in fade-in slide-in-from-bottom-3 duration-200">
@@ -923,6 +1019,7 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [setupRequired, setSetupRequired] = useState(false);
   const [startupError, setStartupError] = useState('');
+  const [publicHealth, setPublicHealth] = useState<PublicHealthStatus | null>(null);
   const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
@@ -931,6 +1028,17 @@ export default function App() {
       setAuthReady(false);
       setStartupError('');
       try {
+        const health = await fetchPublicHealth();
+        if (cancelled) return;
+        setPublicHealth(health);
+        if (health.status === 'fail_safe') {
+          setStartupError(
+            health.failureMessage ||
+              'System uruchomiony w trybie awaryjnym Fail-Safe. Zapisy i logowanie zostały wstrzymane.',
+          );
+          setAuthUser(null);
+          return;
+        }
         const user = await getCurrentAuthUser();
         if (cancelled) return;
         if (user) {
@@ -989,37 +1097,52 @@ export default function App() {
 
   if (startupError && !authUser) {
     return (
-      <main className="flex min-h-screen items-center justify-center bg-slate-950 p-4 text-white">
-        <section className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-7 text-center shadow-2xl">
-          <h1 className="text-lg font-black">Nie można połączyć się z logowaniem</h1>
-          <p className="mt-3 text-sm leading-6 text-slate-400">{startupError}</p>
-          <button type="button" onClick={() => setRetryCount((count) => count + 1)}
-            className="mt-5 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-500">
-            Spróbuj ponownie
-          </button>
-        </section>
-      </main>
+      <div className="min-h-screen bg-slate-950 text-white flex flex-col">
+        <SystemHealthBanner health={publicHealth} onRetry={() => setRetryCount((count) => count + 1)} />
+        <main className="flex flex-1 items-center justify-center p-4">
+          <section className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-7 text-center shadow-2xl">
+            <h1 className="text-lg font-black">
+              {publicHealth?.status === 'fail_safe'
+                ? 'System zatrzymany w trybie Fail-Safe'
+                : 'Nie można połączyć się z logowaniem'}
+            </h1>
+            <p className="mt-3 text-sm leading-6 text-slate-400">{startupError}</p>
+            <button type="button" onClick={() => setRetryCount((count) => count + 1)}
+              className="mt-5 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-500">
+              Spróbuj ponownie
+            </button>
+          </section>
+        </main>
+      </div>
     );
   }
 
   if (!authUser) {
     return (
-      <AuthScreen
-        setupRequired={setupRequired}
-        onAuthenticated={(user) => {
-          setAuthUser(user);
-          setSetupRequired(false);
-          setStartupError('');
-        }}
-      />
+      <div className="min-h-screen bg-slate-950 flex flex-col">
+        <SystemHealthBanner health={publicHealth} onRetry={() => setRetryCount((count) => count + 1)} />
+        <div className="flex-1">
+          <AuthScreen
+            setupRequired={setupRequired}
+            onAuthenticated={(user) => {
+              setAuthUser(user);
+              setSetupRequired(false);
+              setStartupError('');
+            }}
+          />
+        </div>
+      </div>
     );
   }
 
   return (
-    <AppWorkspace
-      authUser={authUser}
-      onLogout={() => { void handleLogout(); }}
-      onRefreshAuthUser={() => { void refreshAuthenticatedUser(); }}
-    />
+    <>
+      <SystemHealthBanner health={publicHealth} onRetry={() => setRetryCount((count) => count + 1)} />
+      <AppWorkspace
+        authUser={authUser}
+        onLogout={() => { void handleLogout(); }}
+        onRefreshAuthUser={() => { void refreshAuthenticatedUser(); }}
+      />
+    </>
   );
 }
