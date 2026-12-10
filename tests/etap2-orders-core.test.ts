@@ -437,6 +437,27 @@ test('Multi-station ZL CRUD, READY HTTP 400 validation, tasks PG lookup, files o
   assert.equal(plochLoginRes.status, 200);
   const plochCookie = extractSessionCookie(plochLoginRes);
 
+  // Create a technical department user to verify department-scoped notifications.
+  const createTechRes = await fetch(`${srv.baseUrl}/api/admin/users`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({
+      username: 'jan.tech',
+      displayName: 'Jan Techniczny',
+      password: 'TechPassword#2026',
+      departments: ['techniczny'],
+      isAdmin: false,
+    }),
+  });
+  assert.equal(createTechRes.status, 201);
+  const techLoginRes = await fetch(`${srv.baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'jan.tech', password: 'TechPassword#2026' }),
+  });
+  assert.equal(techLoginRes.status, 200);
+  const techCookie = extractSessionCookie(techLoginRes);
+
   // 1. Create single order in PostgreSQL
   const createOrdRes = await fetch(`${srv.baseUrl}/api/orders/create`, {
     method: 'POST',
@@ -749,12 +770,46 @@ test('Multi-station ZL CRUD, READY HTTP 400 validation, tasks PG lookup, files o
   assert.equal(taskBody.task.orderNumber, 'ZL 202/2026');
   assert.equal(taskBody.task.status, 'todo');
 
+  const technicalNotificationsRes = await fetch(`${srv.baseUrl}/api/notifications`, {
+    headers: { Cookie: techCookie },
+  });
+  assert.equal(technicalNotificationsRes.status, 200);
+  const technicalNotifications = (await technicalNotificationsRes.json()) as { notifications: any[]; unreadCount: number };
+  assert.equal(technicalNotifications.unreadCount, 1);
+  assert.equal(technicalNotifications.notifications[0]?.notificationType, 'TASK_ASSIGNED');
+  assert.equal(technicalNotifications.notifications[0]?.taskId, taskBody.task.id);
+
+  const unrelatedNotificationsRes = await fetch(`${srv.baseUrl}/api/notifications`, {
+    headers: { Cookie: plochCookie },
+  });
+  assert.equal(unrelatedNotificationsRes.status, 200);
+  const unrelatedNotifications = (await unrelatedNotificationsRes.json()) as { notifications: any[]; unreadCount: number };
+  assert.equal(unrelatedNotifications.unreadCount, 0, 'Notifications for the technical department must not leak to Płochocińska');
+
+  const assignedNotificationId = technicalNotifications.notifications[0].id;
+  const markAssignedReadRes = await fetch(`${srv.baseUrl}/api/notifications/${encodeURIComponent(assignedNotificationId)}/read`, {
+    method: 'PATCH',
+    headers: { Cookie: techCookie },
+  });
+  assert.equal(markAssignedReadRes.status, 200);
+
   const taskListRes = await fetch(`${srv.baseUrl}/api/tasks`, {
     headers: { Cookie: adminCookie },
   });
   assert.equal(taskListRes.status, 200);
   const taskListBody = (await taskListRes.json()) as { tasks: any[] };
   assert.ok(taskListBody.tasks.some((task) => task.id === taskBody.task.id));
+
+  const notificationStreamRes = await fetch(`${srv.baseUrl}/api/notifications/stream`, {
+    headers: { Cookie: adminCookie },
+  });
+  assert.equal(notificationStreamRes.status, 200);
+  assert.ok(notificationStreamRes.body, 'The authenticated notification stream should stay open');
+  const notificationReader = notificationStreamRes.body!.getReader();
+  const streamDecoder = new TextDecoder();
+  const readyEvent = await notificationReader.read();
+  assert.match(streamDecoder.decode(readyEvent.value), /event: ready/);
+  const nextLiveNotification = notificationReader.read();
 
   const taskStatusRes = await fetch(`${srv.baseUrl}/api/tasks/${encodeURIComponent(taskBody.task.id)}`, {
     method: 'PATCH',
@@ -764,6 +819,34 @@ test('Multi-station ZL CRUD, READY HTTP 400 validation, tasks PG lookup, files o
   assert.equal(taskStatusRes.status, 200);
   const updatedTaskBody = (await taskStatusRes.json()) as { task: any };
   assert.equal(updatedTaskBody.task.status, 'in_progress');
+
+  const liveNotificationChunk = await nextLiveNotification;
+  assert.ok(!liveNotificationChunk.done, 'SSE should emit a notification without reconnecting');
+  const liveNotificationText = streamDecoder.decode(liveNotificationChunk.value);
+  assert.match(liveNotificationText, /event: notification/);
+  assert.match(liveNotificationText, /TASK_STATUS_CHANGED/);
+  assert.match(liveNotificationText, new RegExp(taskBody.task.id));
+  await notificationReader.cancel();
+
+  const technicalStatusNotificationsRes = await fetch(`${srv.baseUrl}/api/notifications`, {
+    headers: { Cookie: techCookie },
+  });
+  assert.equal(technicalStatusNotificationsRes.status, 200);
+  const technicalStatusNotifications = (await technicalStatusNotificationsRes.json()) as { notifications: any[]; unreadCount: number };
+  assert.equal(technicalStatusNotifications.unreadCount, 1);
+  assert.equal(technicalStatusNotifications.notifications[0]?.notificationType, 'TASK_STATUS_CHANGED');
+
+  const readAllNotificationsRes = await fetch(`${srv.baseUrl}/api/notifications/read-all`, {
+    method: 'POST',
+    headers: { Cookie: techCookie },
+  });
+  assert.equal(readAllNotificationsRes.status, 200);
+  assert.equal((await readAllNotificationsRes.json() as { changedCount: number }).changedCount, 1);
+
+  const noUnreadNotificationsRes = await fetch(`${srv.baseUrl}/api/notifications`, {
+    headers: { Cookie: techCookie },
+  });
+  assert.equal((await noUnreadNotificationsRes.json() as { unreadCount: number }).unreadCount, 0);
 
   const taskListAfterUpdate = await fetch(`${srv.baseUrl}/api/tasks`, {
     headers: { Cookie: adminCookie },
