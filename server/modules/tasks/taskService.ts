@@ -2,6 +2,7 @@ import type { AuthDepartmentId, AuthUser } from '../../../shared/types/auth.ts';
 import type { EncoTask, EncoTaskStatus } from '../../../src/types/tasks.ts';
 import type { SqlClient, SqlExecutor } from '../../db/sqlExecutor.ts';
 import { recordAuditEvent } from '../audit/auditService.ts';
+import { insertNotification, publishNotification, type NotificationRecord } from '../notifications/notificationService.ts';
 
 interface TaskRow {
   id: string;
@@ -75,7 +76,8 @@ export async function createTask(
   actor: AuthUser,
   ipAddress: string | null,
 ): Promise<EncoTask> {
-  return db.transaction(async (tx) => {
+  const createdNotifications: NotificationRecord[] = [];
+  const task = await db.transaction(async (tx) => {
     const inserted = await tx.query<TaskRow>(
       `INSERT INTO order_tasks (
          id, order_id, order_number_snapshot, project_name_snapshot, client_snapshot,
@@ -112,8 +114,41 @@ export async function createTask(
       },
       ipAddress,
     });
+
+    const notification = await insertNotification(tx, {
+      ...(task.assigneeType === 'person' && task.assigneeUserId && task.assigneeUserId !== actor.id
+        ? { recipientUserId: task.assigneeUserId }
+        : task.assigneeType === 'department' && task.assigneeDepartment
+          ? { recipientDepartment: task.assigneeDepartment }
+          : {}),
+      notificationType: 'TASK_ASSIGNED',
+      title: 'Przypisano nowe zadanie',
+      message: `${task.orderNumber} · ${task.description} · termin: ${task.dueDate}`,
+      entityType: 'task',
+      entityId: task.id,
+      orderId: task.orderId,
+      taskId: task.id,
+      actor,
+      metadata: {
+        orderNumber: task.orderNumber,
+        projectName: task.projectName,
+        assigneeType: task.assigneeType,
+        assigneeName: task.assigneeName,
+        dueDate: task.dueDate,
+      },
+    }).catch((error) => {
+      // A notification failure must not roll back a valid task; report it and keep the task.
+      // The database transaction remains valid only if the insert itself did not abort it.
+      throw error;
+    });
+    if (notification.recipientUserId || notification.recipientDepartment) {
+      createdNotifications.push(notification);
+    }
     return task;
   });
+
+  createdNotifications.forEach(publishNotification);
+  return task;
 }
 
 export async function updateTaskStatus(
@@ -123,13 +158,15 @@ export async function updateTaskStatus(
   actor: AuthUser,
   ipAddress: string | null,
 ): Promise<EncoTask | null> {
-  return db.transaction(async (tx) => {
+  const createdNotifications: NotificationRecord[] = [];
+  const task = await db.transaction(async (tx) => {
     const currentResult = await tx.query<TaskRow>(
       `${TASK_SELECT} WHERE id = $1 FOR UPDATE`,
       [taskId],
     );
     const current = currentResult.rows[0];
     if (!current) return null;
+    if (current.status === status) return mapTask(current);
 
     const updatedResult = await tx.query<TaskRow>(
       `UPDATE order_tasks
@@ -141,20 +178,61 @@ export async function updateTaskStatus(
          created_at::text AS created_at, updated_at::text AS updated_at`,
       [status, taskId],
     );
-    const task = mapTask(updatedResult.rows[0]);
+    const updatedTask = mapTask(updatedResult.rows[0]);
     await recordAuditEvent(tx, {
       actorUserId: actor.id,
       actorUsername: actor.username,
       actorDisplayName: actor.displayName,
       actionType: 'TASK_STATUS_UPDATED',
       entityType: 'task',
-      entityId: task.id,
+      entityId: updatedTask.id,
       beforeState: { status: current.status },
-      afterState: { status: task.status },
+      afterState: { status: updatedTask.status },
       ipAddress,
     });
-    return task;
+
+    const recipients = new Map<string, { recipientUserId?: string; recipientDepartment?: AuthDepartmentId }>();
+    if (updatedTask.createdByUserId && updatedTask.createdByUserId !== actor.id) {
+      recipients.set(`user:${updatedTask.createdByUserId}`, { recipientUserId: updatedTask.createdByUserId });
+    }
+    if (updatedTask.assigneeType === 'person' && updatedTask.assigneeUserId && updatedTask.assigneeUserId !== actor.id) {
+      recipients.set(`user:${updatedTask.assigneeUserId}`, { recipientUserId: updatedTask.assigneeUserId });
+    } else if (updatedTask.assigneeType === 'department' && updatedTask.assigneeDepartment) {
+      recipients.set(`department:${updatedTask.assigneeDepartment}`, { recipientDepartment: updatedTask.assigneeDepartment });
+    }
+
+    const statusLabels: Record<EncoTaskStatus, string> = {
+      todo: 'Do wykonania',
+      in_progress: 'W toku',
+      done: 'Wykonane',
+    };
+    for (const recipient of recipients.values()) {
+      const notification = await insertNotification(tx, {
+        ...recipient,
+        notificationType: 'TASK_STATUS_CHANGED',
+        title: 'Zmieniono status zadania',
+        message: `${updatedTask.orderNumber} · ${updatedTask.description} · status: ${statusLabels[updatedTask.status]}`,
+        entityType: 'task',
+        entityId: updatedTask.id,
+        orderId: updatedTask.orderId,
+        taskId: updatedTask.id,
+        actor,
+        metadata: {
+          orderNumber: updatedTask.orderNumber,
+          projectName: updatedTask.projectName,
+          previousStatus: current.status,
+          status: updatedTask.status,
+          assigneeName: updatedTask.assigneeName,
+        },
+      });
+      createdNotifications.push(notification);
+    }
+
+    return updatedTask;
   });
+
+  createdNotifications.forEach(publishNotification);
+  return task;
 }
 
 export async function deleteTask(
