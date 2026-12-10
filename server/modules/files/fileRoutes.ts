@@ -2,6 +2,8 @@ import express, { type Express, type NextFunction, type RequestHandler, type Res
 import fs from 'fs';
 import path from 'path';
 import { createHash, randomBytes } from 'node:crypto';
+import { pipeline } from 'node:stream/promises';
+import Busboy from 'busboy';
 import type { UserRoleProfile } from '../../../shared/rbac/permissions.ts';
 import type { SqlExecutor } from '../../db/sqlExecutor.ts';
 import { isSameOrSubPath, resolveOrderFilesDir, type DataRootPaths } from '../../storage/dataRoot.ts';
@@ -15,6 +17,171 @@ import {
   resolveLegacyOrderNumberDir,
   safeOrderFolderSegment,
 } from './fileStorage.ts';
+
+
+const MAX_MULTIPART_FILE_BYTES = 100 * 1024 * 1024;
+const MULTIPART_UPLOAD_FIELDS = new Set([
+  'orderId',
+  'orderNumber',
+  'stationId',
+  'itemId',
+  'folderKey',
+  'uploadedBy',
+]);
+
+class MultipartUploadError extends Error {
+  readonly statusCode: number;
+
+  constructor(message: string, statusCode = 400) {
+    super(message);
+    this.name = 'MultipartUploadError';
+    this.statusCode = statusCode;
+  }
+}
+
+interface ParsedMultipartUpload {
+  fields: Record<string, string>;
+  tempFilePath: string;
+  originalFileName: string;
+  mimeType: string;
+  sizeBytes: number;
+}
+
+async function parseMultipartUpload(
+  req: AuthenticatedRequest,
+  tempUploadsDir: string,
+): Promise<ParsedMultipartUpload> {
+  const contentType = String(req.headers['content-type'] || '');
+  if (!contentType.toLowerCase().startsWith('multipart/form-data;')) {
+    throw new MultipartUploadError('Prześlij plik jako formularz multipart/form-data.', 415);
+  }
+
+  fs.mkdirSync(tempUploadsDir, { recursive: true });
+  const tempFilePath = path.join(tempUploadsDir, `upload-${randomBytes(16).toString('hex')}.tmp`);
+
+  return new Promise<ParsedMultipartUpload>((resolve, reject) => {
+    let parser: ReturnType<typeof Busboy>;
+    try {
+      parser = Busboy({
+        headers: req.headers,
+        limits: {
+          fileSize: MAX_MULTIPART_FILE_BYTES,
+          files: 1,
+          fields: MULTIPART_UPLOAD_FIELDS.size,
+          parts: MULTIPART_UPLOAD_FIELDS.size + 1,
+          fieldNameSize: 64,
+          fieldSize: 2048,
+        },
+      });
+    } catch (error) {
+      reject(new MultipartUploadError(error instanceof Error ? error.message : 'Nieprawidłowy formularz multipart.'));
+      return;
+    }
+
+    const fields: Record<string, string> = {};
+    let fileReceived = false;
+    let originalFileName = '';
+    let mimeType = 'application/octet-stream';
+    let writePromise: Promise<void> | null = null;
+    let parserError: Error | null = null;
+    let settled = false;
+
+    const fail = (error: Error) => {
+      parserError ??= error;
+    };
+
+    parser.on('field', (name, value, info) => {
+      if (!MULTIPART_UPLOAD_FIELDS.has(name)) {
+        fail(new MultipartUploadError(`Nieobsługiwane pole formularza: ${name}.`));
+        return;
+      }
+      if (Object.prototype.hasOwnProperty.call(fields, name)) {
+        fail(new MultipartUploadError(`Pole formularza ${name} zostało przesłane więcej niż raz.`));
+        return;
+      }
+      if (info.valueTruncated || info.nameTruncated) {
+        fail(new MultipartUploadError(`Pole formularza ${name} przekracza dozwolony rozmiar.`));
+        return;
+      }
+      fields[name] = value;
+    });
+
+    parser.on('file', (fieldName, fileStream, info) => {
+      if (fieldName !== 'file' || fileReceived) {
+        fileStream.resume();
+        fail(new MultipartUploadError('Formularz musi zawierać dokładnie jeden plik w polu „file”.'));
+        return;
+      }
+
+      fileReceived = true;
+      originalFileName = path.basename(String(info.filename || '')).trim();
+      mimeType = String(info.mimeType || 'application/octet-stream');
+      fileStream.on('limit', () => {
+        fail(new MultipartUploadError('Plik przekracza limit 100 MB.', 413));
+      });
+
+      writePromise = pipeline(
+        fileStream,
+        fs.createWriteStream(tempFilePath, { flags: 'wx' }),
+      ).catch((error: unknown) => {
+        fail(error instanceof Error ? error : new Error(String(error)));
+      });
+    });
+
+    parser.on('fieldsLimit', () => fail(new MultipartUploadError('Formularz zawiera zbyt wiele pól.')));
+    parser.on('filesLimit', () => fail(new MultipartUploadError('Można przesłać tylko jeden plik.')));
+    parser.on('partsLimit', () => fail(new MultipartUploadError('Formularz zawiera zbyt wiele części.')));
+    parser.on('error', (error) => fail(error instanceof Error ? error : new Error(String(error))));
+
+    parser.on('close', () => {
+      void (async () => {
+        try {
+          if (writePromise) await writePromise;
+          if (parserError) throw parserError;
+          if (!fileReceived || !originalFileName) {
+            throw new MultipartUploadError('Nie wybrano pliku do przesłania.');
+          }
+          const stat = fs.statSync(tempFilePath);
+          if (!stat.isFile() || stat.size <= 0) {
+            throw new MultipartUploadError('Przesłany plik jest pusty.');
+          }
+          if (settled) return;
+          settled = true;
+          resolve({
+            fields,
+            tempFilePath,
+            originalFileName,
+            mimeType,
+            sizeBytes: stat.size,
+          });
+        } catch (error) {
+          fs.rmSync(tempFilePath, { force: true });
+          if (settled) return;
+          settled = true;
+          reject(error);
+        }
+      })();
+    });
+
+    req.once('aborted', () => {
+      fail(new MultipartUploadError('Przesyłanie pliku zostało przerwane.'));
+      if (!parser.destroyed) parser.destroy();
+    });
+
+    req.pipe(parser);
+  });
+}
+
+async function calculateFileSha256(filePath: string): Promise<string> {
+  const hash = createHash('sha256');
+  await new Promise<void>((resolve, reject) => {
+    const input = fs.createReadStream(filePath);
+    input.on('data', (chunk) => { hash.update(chunk); });
+    input.once('error', reject);
+    input.once('end', resolve);
+  });
+  return hash.digest('hex');
+}
 
 interface AttachmentRow {
   id: string;
@@ -195,110 +362,151 @@ export function registerFileRoutes(
     async (req: AuthenticatedRequest, res) => {
       const ctx = requireDbAndPaths(res);
       if (!ctx) return;
+
+      let tempFilePath: string | null = null;
+      let targetFilePath: string | null = null;
+      let targetFileCreated = false;
+      let attachmentPersisted = false;
+
       try {
-        const { orderId, orderNumber, stationId, itemId, folderKey, fileName, base64Data, uploadedBy } = req.body || {};
-        if ((!orderId && !orderNumber) || !fileName || !base64Data) {
-          return res.status(400).json({
-            success: false,
-            error: 'Wymagane parametry: orderId (lub orderNumber), fileName, base64Data',
-          });
+        const multipart = await parseMultipartUpload(req, ctx.paths.tempUploadsDir);
+        tempFilePath = multipart.tempFilePath;
+        const fields = multipart.fields;
+
+        const orderId = String(fields.orderId || '').trim();
+        const orderNumber = String(fields.orderNumber || '').trim();
+        const stationIdParam = String(fields.stationId || '').trim();
+        const itemIdParam = String(fields.itemId || '').trim();
+        const requestedFolder = String(fields.folderKey || '').trim();
+        const permissionFolder = String(req.query.folderKey || '').trim();
+
+        if (!orderId && !orderNumber) {
+          return res.status(400).json({ success: false, error: 'Wymagane jest ID lub numer zlecenia.' });
+        }
+        if (!requestedFolder || requestedFolder !== permissionFolder) {
+          return res.status(400).json({ success: false, error: 'Nieprawidłowy folder docelowy.' });
         }
 
         const order = await findOrderSummaryByIdOrNumber(ctx.db, {
-          orderId: typeof orderId === 'string' ? orderId : undefined,
-          orderNumber: typeof orderNumber === 'string' ? orderNumber : undefined,
+          orderId: orderId || undefined,
+          orderNumber: orderNumber || undefined,
         });
         if (!order) {
-          return res.status(404).json({ success: false, error: 'Nie znaleziono zlecenia' });
+          return res.status(404).json({ success: false, error: 'Nie znaleziono zlecenia.' });
         }
 
         const safeOrderId = safeOrderFolderSegment(order.id);
-        const safeFolderKey = sanitizeFolderSegment(String(folderKey || '13_Inne_i_Dodatkowe'));
-        const safeFileName = sanitizeFolderSegment(String(fileName));
+        const safeFolderKey = sanitizeFolderSegment(requestedFolder);
+        const safeFileName = sanitizeFolderSegment(multipart.originalFileName);
+        if (!safeFileName || safeFileName.length > 255) {
+          return res.status(400).json({ success: false, error: 'Nieprawidłowa nazwa pliku.' });
+        }
 
         const targetDir = resolveOrderFilesDir(ctx.paths, order.id, safeFolderKey);
+        if (!isSameOrSubPath(ctx.paths.ordersFilesDir, targetDir) || targetDir === ctx.paths.ordersFilesDir) {
+          return res.status(403).json({ success: false, error: 'Niedozwolony folder docelowy.' });
+        }
         fs.mkdirSync(targetDir, { recursive: true });
-
-        let cleanBase64 = String(base64Data);
-        const commaIdx = cleanBase64.indexOf(',');
-        if (cleanBase64.startsWith('data:') && commaIdx !== -1) {
-          cleanBase64 = cleanBase64.slice(commaIdx + 1);
-        }
-        const buffer = Buffer.from(cleanBase64, 'base64');
-        const targetFilePath = path.resolve(targetDir, safeFileName);
+        targetFilePath = path.resolve(targetDir, safeFileName);
         if (!isSameOrSubPath(targetDir, targetFilePath) || targetFilePath === targetDir) {
-          return res.status(403).json({ success: false, error: 'Niedozwolona nazwa pliku' });
+          return res.status(403).json({ success: false, error: 'Niedozwolona nazwa pliku.' });
+        }
+        if (fs.existsSync(targetFilePath)) {
+          return res.status(409).json({ success: false, error: 'Plik o takiej nazwie już istnieje w tym folderze.' });
         }
 
-        fs.writeFileSync(targetFilePath, buffer);
-        const stat = fs.statSync(targetFilePath);
-        const sha256 = createHash('sha256').update(buffer).digest('hex');
+        // Every optional relation must belong to this order. A supplied station and item
+        // must also refer to the same station; silently dropping invalid IDs is unsafe.
+        let validStationId: string | null = null;
+        if (stationIdParam) {
+          const stationResult = await ctx.db.query<{ id: string }>(
+            'SELECT id FROM order_stations WHERE id = $1 AND order_id = $2 LIMIT 1',
+            [stationIdParam, order.id],
+          );
+          if (!stationResult.rows[0]) {
+            return res.status(400).json({ success: false, error: 'Wskazana stacja nie należy do tego zlecenia.' });
+          }
+          validStationId = stationResult.rows[0].id;
+        }
+
+        let validItemId: string | null = null;
+        if (itemIdParam) {
+          const itemResult = await ctx.db.query<{ id: string; station_id: string }>(
+            'SELECT id, station_id FROM order_items WHERE id = $1 AND order_id = $2 LIMIT 1',
+            [itemIdParam, order.id],
+          );
+          const item = itemResult.rows[0];
+          if (!item) {
+            return res.status(400).json({ success: false, error: 'Wskazany element nie należy do tego zlecenia.' });
+          }
+          if (validStationId && validStationId !== item.station_id) {
+            return res.status(400).json({ success: false, error: 'Element i stacja załącznika nie są ze sobą powiązane.' });
+          }
+          validItemId = item.id;
+          validStationId = item.station_id;
+        }
+
+        const sha256 = await calculateFileSha256(tempFilePath);
+        const stat = fs.statSync(tempFilePath);
         const ext = safeFileName.split('.').pop()?.toLowerCase() || 'plik';
         const formattedSize = formatBytes(stat.size);
         const diskRelativePath = `files/orders/${safeOrderId}/${safeFolderKey}/${safeFileName}`;
-        const uploaderName = String(uploadedBy || req.authUser?.displayName || 'Użytkownik');
-        const attachmentId = `att_${Date.now()}_${randomBytes(4).toString('hex')}`;
+        // The authenticated session is the source of the uploader identity, never form data.
+        const uploaderName = req.authUser?.displayName || 'Użytkownik';
+        const attachmentId = `att_${randomBytes(16).toString('hex')}`;
 
-        // Verify optional stationId / itemId belong to this order before storing FK
-        let validStationId: string | null = null;
-        if (typeof stationId === 'string' && stationId.trim()) {
-          const stCheck = await ctx.db.query<{ id: string }>(
-            'SELECT id FROM order_stations WHERE id = $1 AND order_id = $2 LIMIT 1',
-            [stationId.trim(), order.id],
-          );
-          if (stCheck.rows[0]) validStationId = stCheck.rows[0].id;
+        fs.renameSync(tempFilePath, targetFilePath);
+        targetFileCreated = true;
+        tempFilePath = null;
+
+        try {
+          await ctx.db.transaction(async (tx) => {
+            await tx.query(
+              `INSERT INTO order_attachments (
+                 id, order_id, station_id, item_id, folder_key, file_name, file_type,
+                 size_bytes, size_formatted, disk_relative_path, sha256, uploaded_by
+               ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+              [
+                attachmentId,
+                order.id,
+                validStationId,
+                validItemId,
+                safeFolderKey,
+                safeFileName,
+                ext,
+                stat.size,
+                formattedSize,
+                diskRelativePath,
+                sha256,
+                uploaderName,
+              ],
+            );
+
+            await recordAuditEvent(tx, {
+              actorUserId: req.authUser?.id ?? null,
+              actorUsername: req.authUser?.username || 'system',
+              actorDisplayName: uploaderName,
+              actionType: 'FILE_UPLOADED',
+              entityType: 'order_file',
+              entityId: attachmentId,
+              metadata: {
+                orderId: order.id,
+                orderNumber: order.orderNumber,
+                folderKey: safeFolderKey,
+                fileName: safeFileName,
+                sizeBytes: stat.size,
+                mimeType: multipart.mimeType,
+              },
+              ipAddress: getClientIp(req),
+            });
+          });
+          attachmentPersisted = true;
+        } catch (error) {
+          fs.rmSync(targetFilePath, { force: true });
+          throw error;
         }
-        let validItemId: string | null = null;
-        if (typeof itemId === 'string' && itemId.trim()) {
-          const itCheck = await ctx.db.query<{ id: string; station_id: string }>(
-            'SELECT id, station_id FROM order_items WHERE id = $1 AND order_id = $2 LIMIT 1',
-            [itemId.trim(), order.id],
-          );
-          if (itCheck.rows[0]) {
-            validItemId = itCheck.rows[0].id;
-            if (!validStationId) validStationId = itCheck.rows[0].station_id;
-          }
-        }
 
-        await ctx.db.query(
-          `INSERT INTO order_attachments (
-             id, order_id, station_id, item_id, folder_key, file_name, file_type,
-             size_bytes, size_formatted, disk_relative_path, sha256, uploaded_by
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-          [
-            attachmentId,
-            order.id,
-            validStationId,
-            validItemId,
-            safeFolderKey,
-            safeFileName,
-            ext,
-            stat.size,
-            formattedSize,
-            diskRelativePath,
-            sha256,
-            uploaderName,
-          ],
-        );
-
-        await recordAuditEvent(ctx.db, {
-          actorUserId: req.authUser?.id ?? null,
-          actorUsername: req.authUser?.username || 'system',
-          actorDisplayName: req.authUser?.displayName || uploaderName,
-          actionType: 'FILE_UPLOADED',
-          entityType: 'order_file',
-          entityId: attachmentId,
-          metadata: {
-            orderId: order.id,
-            orderNumber: order.orderNumber,
-            folderKey: safeFolderKey,
-            fileName: safeFileName,
-            sizeBytes: stat.size,
-          },
-          ipAddress: getClientIp(req),
-        });
-
-        return res.json({
+        return res.status(201).json({
           success: true,
           attachment: {
             id: attachmentId,
@@ -321,12 +529,19 @@ export function registerFileRoutes(
         });
       } catch (err) {
         console.error('Error saving file:', err);
-        return res.status(500).json({ success: false, error: 'Błąd zapisu pliku na serwerze' });
+        const statusCode = err instanceof MultipartUploadError ? err.statusCode : 500;
+        const message = err instanceof Error ? err.message : 'Błąd zapisu pliku na serwerze.';
+        return res.status(statusCode).json({ success: false, error: message });
+      } finally {
+        if (tempFilePath) fs.rmSync(tempFilePath, { force: true });
+        if (targetFileCreated && targetFilePath && !attachmentPersisted && fs.existsSync(targetFilePath)) {
+          fs.rmSync(targetFilePath, { force: true });
+        }
       }
     },
   );
 
-  app.get('/api/files/download', deps.requireApiAuth, deps.requireCapability('canDownload'), async (req, res) => {
+    app.get('/api/files/download', deps.requireApiAuth, deps.requireCapability('canDownload'), async (req, res) => {
     const ctx = requireDbAndPaths(res);
     if (!ctx) return;
     try {
