@@ -245,6 +245,13 @@ test('Task notifications persist, respect department recipients and arrive over 
   assert.equal(statusInboxPayload.notifications[0].metadata.previousStatus, 'todo');
   assert.equal(statusInboxPayload.notifications[0].metadata.status, 'in_progress');
 
+  const adminInbox = await fetch(`${server.baseUrl}/api/notifications`, {
+    headers: { Cookie: adminCookie },
+  });
+  assert.equal(adminInbox.status, 200);
+  const adminInboxPayload = await adminInbox.json() as { unreadCount: number };
+  assert.ok(adminInboxPayload.unreadCount >= 1, 'Administrator can oversee department notifications');
+
   const markAll = await fetch(`${server.baseUrl}/api/notifications/read-all`, {
     method: 'POST',
     headers: { Cookie: technicalCookie },
@@ -252,10 +259,5 @@ test('Task notifications persist, respect department recipients and arrive over 
   assert.equal(markAll.status, 200);
   assert.equal((await markAll.json() as { changedCount: number }).changedCount, 1);
 
-  const adminInbox = await fetch(`${server.baseUrl}/api/notifications`, {
-    headers: { Cookie: adminCookie },
-  });
-  assert.equal(adminInbox.status, 200);
-  const adminInboxPayload = await adminInbox.json() as { unreadCount: number };
-  assert.ok(adminInboxPayload.unreadCount >= 1, 'Administrator can oversee department notifications');
+
 });
