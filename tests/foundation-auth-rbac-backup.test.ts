@@ -485,10 +485,20 @@ test('Backup creation, SHA-256 tamper detection, isolated sandbox test-restore, 
   // 5. Simulate disaster in live DB & DATA_ROOT: delete critical.user and schema.txt
   await db.query(`DELETE FROM user_departments WHERE user_id IN (SELECT id FROM users WHERE username = 'critical.user')`);
   await db.query(`DELETE FROM users WHERE username = 'critical.user'`);
+
+  // Simulate loss of all recently migrated business records. These must be restored from the DB snapshot.
+  await db.query('DELETE FROM sn_switchgear_allocations WHERE id = $1', ['backup_sn_allocation_1']);
+  await db.query('DELETE FROM order_tasks WHERE id = $1', ['backup_task_1']);
+  await db.query('DELETE FROM sn_switchgear_inventory WHERE id = $1', ['backup_sn_1']);
+  await db.query('DELETE FROM door_orders WHERE id = $1', ['backup_door_1']);
+  await db.query('DELETE FROM app_configurations WHERE config_key = $1', ['backup.test.config']);
+  await db.query('DELETE FROM order_stations WHERE id = $1', ['backup_station_1']);
+  await db.query('DELETE FROM orders WHERE id = $1', ['backup_order_1']);
+
   fs.rmSync(sampleDocPath, { force: true });
   assert.equal(fs.existsSync(sampleDocPath), false);
 
-  // 6. Full restore must create an automatic pre_restore backup AND restore deleted user + file
+  // 6. Full restore must create an automatic pre_restore backup AND restore migrated tables + user + file
   const restored = await restoreBackup(db, paths, backup.id);
   assert.ok(restored.preRestoreBackupId.startsWith('bkp_'));
 
@@ -496,6 +506,40 @@ test('Backup creation, SHA-256 tamper detection, isolated sandbox test-restore, 
   assert.equal(userAfter.rows.length, 1);
   assert.equal(fs.existsSync(sampleDocPath), true);
   assert.equal(fs.readFileSync(sampleDocPath, 'utf-8'), 'ENCO_FLOW_SCHEMA_V1_ORIGINAL');
+
+  const restoredTask = await db.query<{ description: string; status: string }>(
+    'SELECT description, status FROM order_tasks WHERE id = $1',
+    ['backup_task_1'],
+  );
+  assert.equal(restoredTask.rows[0]?.description, 'Test kopii zadania');
+  assert.equal(restoredTask.rows[0]?.status, 'in_progress');
+
+  const restoredInventory = await db.query<{ rodzaj: string; lokalizacja: string }>(
+    'SELECT rodzaj, lokalizacja FROM sn_switchgear_inventory WHERE id = $1',
+    ['backup_sn_1'],
+  );
+  assert.equal(restoredInventory.rows[0]?.rodzaj, '8DJH Blue GIS');
+  assert.equal(restoredInventory.rows[0]?.lokalizacja, 'PYSKOWICE');
+
+  const restoredAllocation = await db.query<{ inventory_id: string; status: string }>(
+    'SELECT inventory_id, status FROM sn_switchgear_allocations WHERE id = $1',
+    ['backup_sn_allocation_1'],
+  );
+  assert.equal(restoredAllocation.rows[0]?.inventory_id, 'backup_sn_1');
+  assert.equal(restoredAllocation.rows[0]?.status, 'RESERVED');
+
+  const restoredDoorOrder = await db.query<{ payload: any }>(
+    'SELECT payload FROM door_orders WHERE id = $1',
+    ['backup_door_1'],
+  );
+  assert.equal(restoredDoorOrder.rows[0]?.payload.numerDokumentu, 'PZD/BKP/1');
+  assert.equal(restoredDoorOrder.rows[0]?.payload.history[0].id, 'backup_history_1');
+
+  const restoredConfiguration = await db.query<{ value: any }>(
+    'SELECT value FROM app_configurations WHERE config_key = $1',
+    ['backup.test.config'],
+  );
+  assert.deepEqual(restoredConfiguration.rows[0]?.value, { preserved: true, nested: { revision: 7 } });
 
   const preRestoreRows = await db.query<{ backup_type: string }>(
     `SELECT backup_type FROM system_backups WHERE id = $1`,
