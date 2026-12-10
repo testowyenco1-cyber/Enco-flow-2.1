@@ -17,6 +17,7 @@ import { importLegacySnSwitchgearIfEmpty } from './modules/snSwitchgear/snSwitch
 import { importLegacyDoorOrdersIfEmpty } from './modules/doorOrders/doorOrderService.ts';
 import { registerFileRoutes } from './modules/files/fileRoutes.ts';
 import { registerLegacyBusinessRoutes } from './modules/legacy/legacyRoutes.ts';
+import { registerNotificationRoutes } from './modules/notifications/notificationRoutes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -117,6 +118,11 @@ export async function createConfiguredApp(
     requireApiAuth: authMiddleware.requireApiAuth,
     requireAdmin: authMiddleware.requireAdmin,
     requireCapability: authMiddleware.requireCapability,
+  });
+
+  registerNotificationRoutes(app, {
+    getDb,
+    requireApiAuth: authMiddleware.requireApiAuth,
   });
 
   registerAuthRoutes(app, {
