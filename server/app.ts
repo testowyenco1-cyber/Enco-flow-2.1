@@ -12,6 +12,7 @@ import { registerCustomerRoutes } from './modules/customers/customerRoutes.ts';
 import { importLegacyCustomersIfEmpty } from './modules/customers/customerService.ts';
 import { registerOrderRoutes } from './modules/orders/orderRoutes.ts';
 import { importLegacyOrdersIfEmpty } from './modules/orders/orderService.ts';
+import { importLegacyTasksIfEmpty } from './modules/tasks/taskService.ts';
 import { registerFileRoutes } from './modules/files/fileRoutes.ts';
 import { registerLegacyBusinessRoutes } from './modules/legacy/legacyRoutes.ts';
 
@@ -31,6 +32,7 @@ export async function createConfiguredApp(
     legacyUsersImportPath?: string;
     legacyCustomersImportPath?: string;
     legacyOrdersImportPath?: string;
+    legacyTasksImportPath?: string;
   } = {},
 ): Promise<ConfiguredAppRuntime> {
   const startup = await initializeAndValidateEnvironment({
@@ -63,6 +65,10 @@ export async function createConfiguredApp(
       startup.executor,
       options.legacyOrdersImportPath ?? path.join(legacyDir, 'orders.json'),
       startup.paths,
+    );
+    await importLegacyTasksIfEmpty(
+      startup.executor,
+      options.legacyTasksImportPath ?? path.join(legacyDir, 'tasks.json'),
     );
   }
 
