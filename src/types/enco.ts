@@ -809,7 +809,7 @@ export function checkDoorOrderOverdue(terminZamowienia: string, terminDostawy?: 
     return { isOverdue: false, daysDiff: 0, label: 'Brak terminu' };
   }
 
-  const isoDate = terminZamowienia.match(/^(\\d{4})-(\\d{2})-(\\d{2})$/);
+  const isoDate = terminZamowienia.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   const target = isoDate
     ? new Date(Number(isoDate[1]), Number(isoDate[2]) - 1, Number(isoDate[3]))
     : new Date(terminZamowienia);
