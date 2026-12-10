@@ -34,6 +34,10 @@ const BACKUP_TABLES = [
   'sn_switchgear_inventory',
   'sn_switchgear_allocations',
   'door_orders',
+  'bom_rule_version_counter',
+  'bom_rule_sets',
+  'bom_manual_exceptions',
+  'bom_calculations',
 ] as const;
 
 const EXTERNAL_SUBDIRS = ['files', 'documents', 'templates'] as const;
@@ -457,6 +461,10 @@ async function importSnapshotTablesIntoDb(
   // Delete in dependency-safe order (all referencing rows before their parents).
   // Keep system_backups untouched so the restore operation and backup history remain available.
   await tx.exec(`
+    DELETE FROM bom_calculations;
+    DELETE FROM bom_manual_exceptions;
+    DELETE FROM bom_rule_sets;
+    DELETE FROM bom_rule_version_counter;
     DELETE FROM sn_switchgear_allocations;
     DELETE FROM order_attachments;
     DELETE FROM order_items;
@@ -501,23 +509,27 @@ async function importSnapshotTablesIntoDb(
   // Restore in parent-first order to satisfy foreign-key dependencies.
   await insertRows('system_meta', snapshot.tables.system_meta || []);
   await insertRows('users', snapshot.tables.users || []);
+  await insertRows('bom_rule_sets', snapshot.tables.bom_rule_sets || []);
   await insertRows('notifications', snapshot.tables.notifications || []);
   await insertRows('user_departments', snapshot.tables.user_departments || []);
   await insertRows('user_sessions', snapshot.tables.user_sessions || []);
   await insertRows('login_attempts', snapshot.tables.login_attempts || []);
   await insertRows('audit_logs', snapshot.tables.audit_logs || []);
   await insertRows('system_settings', snapshot.tables.system_settings || []);
+  await insertRows('bom_rule_version_counter', snapshot.tables.bom_rule_version_counter || []);
   await insertRows('app_configurations', snapshot.tables.app_configurations || []);
   await insertRows('customers', snapshot.tables.customers || []);
   await insertRows('customer_contacts', snapshot.tables.customer_contacts || []);
   await insertRows('orders', snapshot.tables.orders || []);
   await insertRows('order_stations', snapshot.tables.order_stations || []);
+  await insertRows('bom_manual_exceptions', snapshot.tables.bom_manual_exceptions || []);
   await insertRows('order_items', snapshot.tables.order_items || []);
   await insertRows('order_attachments', snapshot.tables.order_attachments || []);
   await insertRows('order_tasks', snapshot.tables.order_tasks || []);
   await insertRows('sn_switchgear_inventory', snapshot.tables.sn_switchgear_inventory || []);
   await insertRows('sn_switchgear_allocations', snapshot.tables.sn_switchgear_allocations || []);
   await insertRows('door_orders', snapshot.tables.door_orders || []);
+  await insertRows('bom_calculations', snapshot.tables.bom_calculations || []);
   restoredCounts.schema_migrations = (snapshot.tables.schema_migrations || []).length;
 
   // Synchronize serial sequence for audit_logs after explicit ID inserts
