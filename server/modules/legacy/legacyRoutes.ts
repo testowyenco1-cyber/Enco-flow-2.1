@@ -242,7 +242,13 @@ export function registerLegacyBusinessRoutes(
       actorDisplayName: req.authUser.displayName,
       actionType,
       entityType,
-      ent  // Tasks — persistent PostgreSQL registry.
+      entityId,
+      metadata,
+      ipAddress: getClientIp(req),
+    }).catch(() => undefined);
+  };
+
+  // Tasks — persistent PostgreSQL registry.
   app.get('/api/tasks/meta', deps.requireApiAuth, async (_req, res) => {
     try {
       const db = deps.getDb();
@@ -378,10 +384,6 @@ export function registerLegacyBusinessRoutes(
     } catch (err) {
       console.error('Deleting task failed:', err);
       return res.status(500).json({ success: false, error: 'Nie udało się usunąć zadania.' });
-    }
-  });
-
-res.status(500).json({ success: false, error: 'Nie udało się usunąć zadania.' });
     }
   });
 
