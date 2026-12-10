@@ -132,17 +132,6 @@ export function registerLegacyBusinessRoutes(
     };
   };
 
-  const readOrSeedJson = <T>(filePath: string, fallback: T): T => {
-    if (!fs.existsSync(filePath)) {
-      writeJsonAtomically(filePath, fallback);
-      return fallback;
-    }
-    try {
-      return JSON.parse(fs.readFileSync(filePath, 'utf-8')) as T;
-    } catch {
-      return fallback;
-    }
-  };
 
   const auditLegacyMutation = async (
     req: AuthenticatedRequest,
@@ -426,6 +415,8 @@ export function registerLegacyBusinessRoutes(
       }
       const db = deps.getDb();
       if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+      const { doorCatalogFile } = resolveLegacyPaths();
+      await loadConfiguration(db, 'catalog.door', doorCatalogFile, INITIAL_DOOR_CATALOG);
       const saved = await saveConfiguration(db, 'catalog.door', variants, req.authUser as AuthUser, getClientIp(req), 'DOOR_CATALOG_SAVED');
       return res.json({ success: true, variants: saved, timestamp: Date.now() });
     } catch (err) {
@@ -504,6 +495,7 @@ export function registerLegacyBusinessRoutes(
           producers: [...producers].sort((a: string, b: string) => a.localeCompare(b, 'pl', { sensitivity: 'base' })),
           modelsByProducer,
         };
+        await loadConfiguration(db, 'catalog.sn', snCatalogFile, INITIAL_SN_CATALOG);
         await saveConfiguration(db, 'catalog.sn', catalog, req.authUser as AuthUser, getClientIp(req), 'SN_CATALOG_REPLACED');
         return res.json({ success: true, ...catalog, timestamp: Date.now() });
       }
@@ -880,6 +872,7 @@ export function registerLegacyBusinessRoutes(
           if (ids.has(variant.id)) return res.status(400).json({ success: false, error: 'Identyfikatory wariantów obudów muszą być unikalne.' });
           ids.add(variant.id);
         }
+        await loadConfiguration(db, 'enclosure.variants', obudowaVariantsFile, []);
         const saved = await saveConfiguration(db, 'enclosure.variants', variants, req.authUser as AuthUser, getClientIp(req), 'ENCLOSURE_VARIANTS_SAVED');
         return res.json({ success: true, variants: saved, timestamp: Date.now() });
       }
