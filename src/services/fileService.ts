@@ -65,63 +65,42 @@ export async function uploadFileToServer(params: {
   file: File;
   uploadedBy?: string;
 }): Promise<Attachment | null> {
-  const { orderId, orderNumber, stationId, itemId, folderKey = '01_Dokumentacja_Glowna', file, uploadedBy } = params;
+  const {
+    orderId,
+    orderNumber,
+    stationId,
+    itemId,
+    folderKey = '01_Dokumentacja_Glowna',
+    file,
+  } = params;
 
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = async () => {
-      try {
-        const base64Data = reader.result as string;
+  try {
+    const formData = new FormData();
+    if (orderId) formData.append('orderId', orderId);
+    formData.append('orderNumber', orderNumber);
+    if (stationId) formData.append('stationId', stationId);
+    if (itemId) formData.append('itemId', itemId);
+    formData.append('folderKey', folderKey);
+    formData.append('file', file, file.name);
 
-        const res = await fetch('/api/files/upload', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            orderId,
-            orderNumber,
-            stationId,
-            itemId,
-            folderKey,
-            fileName: file.name,
-            base64Data,
-            uploadedBy,
-          }),
-        });
+    const query = new URLSearchParams({ folderKey });
+    const response = await fetch(`/api/files/upload?${query.toString()}`, {
+      method: 'POST',
+      body: formData,
+      credentials: 'same-origin',
+    });
 
-        if (res.ok) {
-          const json = await res.json();
-          if (json.success && json.attachment) {
-            resolve(json.attachment);
-            return;
-          }
-        }
+    const payload = await response.json().catch(() => null);
+    if (!response.ok || !payload?.success || !payload?.attachment) {
+      const message = payload?.error || `Błąd przesyłania pliku (HTTP ${response.status}).`;
+      throw new Error(message);
+    }
 
-        // Fallback if server upload fails (e.g. offline preview)
-        const fileSizeKB = Math.round(file.size / 1024);
-        const sizeStr = fileSizeKB > 1024 ? `${(fileSizeKB / 1024).toFixed(1)} MB` : `${fileSizeKB} KB`;
-        const ext = file.name.split('.').pop()?.toLowerCase() || 'plik';
-        const safeScope = sanitizePathSegment(orderId || orderNumber);
-
-        resolve({
-          id: `att_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-          name: file.name,
-          size: sizeStr,
-          uploadedAt: new Date().toISOString().split('T')[0],
-          fileType: ext,
-          folderCategory: folderKey,
-          folderPath: `${safeScope}/${folderKey}`,
-          diskPath: `files/orders/${safeScope}/${folderKey}/${file.name}`,
-          dataUrl: base64Data,
-          uploadedBy: uploadedBy || 'Użytkownik',
-        });
-      } catch (e) {
-        console.error('Error during upload request:', e);
-        resolve(null);
-      }
-    };
-    reader.onerror = () => resolve(null);
-    reader.readAsDataURL(file);
-  });
+    return payload.attachment as Attachment;
+  } catch (error) {
+    console.error('Nie udało się przesłać pliku do repozytorium ENCO Flow:', error);
+    return null;
+  }
 }
 
 /**
