@@ -255,7 +255,7 @@ export function validateBomRuleSet(input: unknown): Omit<BomRuleSet, 'id' | 'ver
   const title = normalizeText(input.title);
   const sourceDescription = normalizeText(input.sourceDescription);
   if (!title || title.length > 160) throw new BomRuleValidationError('Nazwa zestawu reguł BOM jest wymagana (maksymalnie 160 znaków).');
-  if (sourceDescription.length > 2000) throw new BomRuleValidationError('Opis źródła reguł BOM jest zbyt długi.');
+  if (!sourceDescription || sourceDescription.length > 2000) throw new BomRuleValidationError('Opis źródła reguł BOM jest wymagany (maksymalnie 2000 znaków).');
   if (!Array.isArray(input.rules) || input.rules.length > 500) throw new BomRuleValidationError('Zestaw reguł BOM musi zawierać listę (maksymalnie 500) reguł.');
 
   const seen = new Set<string>();
@@ -270,8 +270,8 @@ export function validateBomRuleSet(input: unknown): Omit<BomRuleSet, 'id' | 'ver
     }
     seen.add(id);
     if (!name || name.length > 160) throw new BomRuleValidationError(`Reguła „${id}” musi mieć nazwę.`);
-    if (description.length > 1000 || sourceReference.length > 500) {
-      throw new BomRuleValidationError(`Opis lub źródło reguły „${id}” jest zbyt długie.`);
+    if (description.length > 1000 || !sourceReference || sourceReference.length > 500) {
+      throw new BomRuleValidationError(`Reguła „${id}” musi mieć źródło pochodzenia (maksymalnie 500 znaków); sprawdź też długość opisu.`);
     }
     if (!Array.isArray(candidate.conditions) || candidate.conditions.length > 100) {
       throw new BomRuleValidationError(`Reguła „${id}” musi zawierać listę warunków.`);
