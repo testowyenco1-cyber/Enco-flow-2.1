@@ -334,3 +334,33 @@ export async function importLegacyDoorOrdersIfEmpty(
     return { importedCount, skippedCount, alreadyImported: false };
   });
 }
+
+export async function resetDoorOrdersToDefaults(
+  db: SqlExecutor,
+  actor: AuthUser,
+  ipAddress: string | null,
+): Promise<DoorOrder[]> {
+  const defaults = INITIAL_DOOR_ORDERS.map((order) => JSON.parse(JSON.stringify(order)) as DoorOrder);
+  return db.transaction(async (tx) => {
+    const current = await tx.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM door_orders');
+    await tx.query('DELETE FROM door_orders');
+    for (let index = 0; index < defaults.length; index += 1) {
+      const order = defaults[index];
+      await tx.query(
+        'INSERT INTO door_orders (id, position_index, payload, updated_at, updated_by_user_id) VALUES ($1, $2, $3::jsonb, NOW(), $4)',
+        [order.id, index, JSON.stringify(order), actor.id],
+      );
+    }
+    await recordAuditEvent(tx, {
+      actorUserId: actor.id,
+      actorUsername: actor.username,
+      actorDisplayName: actor.displayName,
+      actionType: 'DOOR_ORDERS_RESET',
+      entityType: 'door_order_registry',
+      beforeState: { totalCount: Number(current.rows[0]?.count || 0) },
+      afterState: { totalCount: defaults.length },
+      ipAddress,
+    });
+    return defaults;
+  });
+}
