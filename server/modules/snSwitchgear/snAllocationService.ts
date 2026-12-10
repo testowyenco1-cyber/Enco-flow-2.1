@@ -332,7 +332,7 @@ export async function updateSnSwitchgearAllocationStatus(
 
   return db.transaction(async (tx) => {
     const currentResult = await tx.query<AllocationRow>(
-      `${ALLOCATION_SELECT} WHERE a.id = $1 FOR UPDATE`,
+      `${ALLOCATION_SELECT} WHERE a.id = $1 FOR UPDATE OF a`,
       [allocationId],
     );
     const current = currentResult.rows[0];
