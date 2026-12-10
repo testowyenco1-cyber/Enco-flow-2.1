@@ -796,7 +796,7 @@ export function formatDatePL(dateStr?: string): string {
   return dateStr;
 }
 
-export function checkDoorOrderOverdue(terminZamowienia: string, terminDostawy?: string): {
+export function checkDoorOrderOverdue(terminZamowienia: string, terminDostawy?: string, referenceDate: Date = new Date()): {
   isOverdue: boolean;
   daysDiff: number;
   label: string;
@@ -809,12 +809,15 @@ export function checkDoorOrderOverdue(terminZamowienia: string, terminDostawy?: 
     return { isOverdue: false, daysDiff: 0, label: 'Brak terminu' };
   }
 
-  const target = new Date(terminZamowienia);
+  const isoDate = terminZamowienia.match(/^(\\d{4})-(\\d{2})-(\\d{2})$/);
+  const target = isoDate
+    ? new Date(Number(isoDate[1]), Number(isoDate[2]) - 1, Number(isoDate[3]))
+    : new Date(terminZamowienia);
   if (isNaN(target.getTime())) {
     return { isOverdue: false, daysDiff: 0, label: 'Nieprawidłowa data' };
   }
 
-  const now = new Date('2026-10-09T00:00:00');
+  const now = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate());
   const targetMidnight = new Date(target.getFullYear(), target.getMonth(), target.getDate());
   const diffTime = targetMidnight.getTime() - now.getTime();
   const daysDiff = Math.round(diffTime / (1000 * 60 * 60 * 24));
