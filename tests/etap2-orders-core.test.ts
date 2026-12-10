@@ -541,6 +541,160 @@ test('Multi-station ZL CRUD, READY HTTP 400 validation, tasks PG lookup, files o
     'Stacja abonencka Wschód — Zmieniona',
   );
 
+  // 2a. Logistics reserves a warehouse unit for the exact station.
+  const logisticsUserRes = await fetch(`${srv.baseUrl}/api/admin/users`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({
+      username: 'logistics.alloc',
+      displayName: 'Logistyka Alokacje',
+      password: 'LogisticsAlloc#2026',
+      departments: ['logistyka'],
+      isAdmin: false,
+    }),
+  });
+  assert.equal(logisticsUserRes.status, 201);
+  const pyskowiceUserRes = await fetch(`${srv.baseUrl}/api/admin/users`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({
+      username: 'pyskowice.alloc',
+      displayName: 'Pyskowice Alokacje',
+      password: 'PyskowiceAlloc#2026',
+      departments: ['pyskowice'],
+      isAdmin: false,
+    }),
+  });
+  assert.equal(pyskowiceUserRes.status, 201);
+
+  const logisticsLogin = await fetch(`${srv.baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'logistics.alloc', password: 'LogisticsAlloc#2026' }),
+  });
+  assert.equal(logisticsLogin.status, 200);
+  const logisticsCookie = extractSessionCookie(logisticsLogin);
+  const pyskowiceLogin = await fetch(`${srv.baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'pyskowice.alloc', password: 'PyskowiceAlloc#2026' }),
+  });
+  assert.equal(pyskowiceLogin.status, 200);
+  const pyskowiceCookie = extractSessionCookie(pyskowiceLogin);
+
+  const warehouseRecord = {
+    id: 'sn_api_warehouse_1',
+    type: 'SIEMENS',
+    category: 'WAREHOUSE',
+    rodzaj: '8DJH blue GIS RRR — wolna sztuka',
+    ilosc: 2,
+    terminDostawy: '',
+    dostarczono: true,
+    nrZamowienia: 'ZD/901/2026',
+    projekt: 'Magazyn Pyskowice',
+    lokalizacja: 'PYSKOWICE',
+  };
+  const saveWarehouseRes = await fetch(`${srv.baseUrl}/api/sn-switchgear`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: logisticsCookie },
+    body: JSON.stringify({ records: [warehouseRecord], deletedIds: [] }),
+  });
+  assert.equal(saveWarehouseRes.status, 200);
+
+  const reserveRes = await fetch(`${srv.baseUrl}/api/sn-switchgear/allocations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: logisticsCookie },
+    body: JSON.stringify({
+      inventoryId: warehouseRecord.id,
+      orderId: 'ord_multi_1',
+      stationId: station2Id,
+      quantity: 1,
+      notes: 'Rezerwacja dla ST-2',
+    }),
+  });
+  assert.equal(reserveRes.status, 201);
+  const reserveBody = (await reserveRes.json()) as { allocation: any };
+  assert.equal(reserveBody.allocation.status, 'RESERVED');
+  assert.equal(reserveBody.allocation.stationCode, 'ST-2');
+  const allocationId = reserveBody.allocation.id;
+
+  const availabilityAfterReserve = await fetch(`${srv.baseUrl}/api/sn-switchgear/availability`, {
+    headers: { Cookie: logisticsCookie },
+  });
+  assert.equal(availabilityAfterReserve.status, 200);
+  const availabilityPayload = (await availabilityAfterReserve.json()) as { availability: any[] };
+  const reservedAvailability = availabilityPayload.availability.find((entry) => entry.inventoryId === warehouseRecord.id);
+  assert.equal(reservedAvailability?.totalQuantity, 2);
+  assert.equal(reservedAvailability?.allocatedQuantity, 1);
+  assert.equal(reservedAvailability?.availableQuantity, 1);
+
+  const oversubscribeRes = await fetch(`${srv.baseUrl}/api/sn-switchgear/allocations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: logisticsCookie },
+    body: JSON.stringify({
+      inventoryId: warehouseRecord.id,
+      orderId: 'ord_multi_1',
+      stationId: station2Id,
+      quantity: 2,
+    }),
+  });
+  assert.equal(oversubscribeRes.status, 409);
+
+  const wrongSendRes = await fetch(`${srv.baseUrl}/api/sn-switchgear/allocations/${encodeURIComponent(allocationId)}/status`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: pyskowiceCookie },
+    body: JSON.stringify({ status: 'SENT_TO_PYSKOWICE' }),
+  });
+  assert.equal(wrongSendRes.status, 403);
+
+  const sentRes = await fetch(`${srv.baseUrl}/api/sn-switchgear/allocations/${encodeURIComponent(allocationId)}/status`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: logisticsCookie },
+    body: JSON.stringify({ status: 'SENT_TO_PYSKOWICE' }),
+  });
+  assert.equal(sentRes.status, 200);
+
+  const wrongReceiveRes = await fetch(`${srv.baseUrl}/api/sn-switchgear/allocations/${encodeURIComponent(allocationId)}/status`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: logisticsCookie },
+    body: JSON.stringify({ status: 'RECEIVED_PYSKOWICE' }),
+  });
+  assert.equal(wrongReceiveRes.status, 403);
+
+  const receivedRes = await fetch(`${srv.baseUrl}/api/sn-switchgear/allocations/${encodeURIComponent(allocationId)}/status`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: pyskowiceCookie },
+    body: JSON.stringify({ status: 'RECEIVED_PYSKOWICE', notes: 'Przyjęto na magazyn Pyskowice' }),
+  });
+  assert.equal(receivedRes.status, 200);
+  const installedRes = await fetch(`${srv.baseUrl}/api/sn-switchgear/allocations/${encodeURIComponent(allocationId)}/status`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: pyskowiceCookie },
+    body: JSON.stringify({ status: 'INSTALLED' }),
+  });
+  assert.equal(installedRes.status, 200);
+  const demountedRes = await fetch(`${srv.baseUrl}/api/sn-switchgear/allocations/${encodeURIComponent(allocationId)}/status`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: pyskowiceCookie },
+    body: JSON.stringify({ status: 'DEMOUNTED', notes: 'Demontaż — wróciła do magazynu' }),
+  });
+  assert.equal(demountedRes.status, 200);
+
+  const availabilityAfterDemount = await fetch(`${srv.baseUrl}/api/sn-switchgear/availability`, {
+    headers: { Cookie: logisticsCookie },
+  });
+  const returnedAvailability = (await availabilityAfterDemount.json() as { availability: any[] }).availability
+    .find((entry) => entry.inventoryId === warehouseRecord.id);
+  assert.equal(returnedAvailability?.allocatedQuantity, 0);
+  assert.equal(returnedAvailability?.availableQuantity, 2);
+
+  const deleteAllocatedHistoryRes = await fetch(`${srv.baseUrl}/api/sn-switchgear`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: logisticsCookie },
+    body: JSON.stringify({ records: [], deletedIds: [warehouseRecord.id] }),
+  });
+  assert.equal(deleteAllocatedHistoryRes.status, 409);
+
   // 3. Server-side READY validation rejects incomplete MOST item with HTTP 400
   const mostItem = addStBody.station.items.find((it: any) => it.type === 'MOST');
   assert.ok(mostItem, 'Station should have a MOST item');
