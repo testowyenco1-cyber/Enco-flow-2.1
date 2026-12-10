@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { checkDoorOrderOverdue, getDepartureDateUrgency, type Order, type OrderItem } from '../src/types/enco';
+import { checkDoorOrderOverdue, getDepartureDateUrgency, getLocalDateISO, type Order, type OrderItem } from '../src/types/enco';
 import {
   createEnclosureDocumentData,
   getSmallElementRows,
@@ -36,6 +36,7 @@ const makeItem = (
 
 test('door-order overdue calculation uses the supplied current date', () => {
   const referenceDate = new Date(2026, 11, 10, 15, 30, 0);
+  assert.equal(getLocalDateISO(referenceDate), '2026-12-10');
   assert.deepEqual(checkDoorOrderOverdue('2026-12-09', undefined, referenceDate), {
     isOverdue: true,
     daysDiff: 1,
