@@ -289,6 +289,35 @@ export function validateBomRuleSet(input: unknown): Omit<BomRuleSet, 'id' | 'ver
   return { title, sourceDescription, rules };
 }
 
+export function validateBomManualException(input: unknown): BomManualException {
+  if (!isRecord(input)) throw new BomRuleValidationError('Nieprawidłowa struktura ręcznego wyjątku BOM.');
+  const id = normalizeText(input.id);
+  const action = normalizeText(input.action);
+  const reason = normalizeText(input.reason);
+  if (!/^[A-Za-z0-9_-]{1,100}$/.test(id)) {
+    throw new BomRuleValidationError('Ręczny wyjątek BOM musi mieć prawidłowy identyfikator.');
+  }
+  if (!reason || reason.length > 500) {
+    throw new BomRuleValidationError('Każdy ręczny wyjątek BOM wymaga uzasadnienia (maksymalnie 500 znaków).');
+  }
+  if (action === 'EXCLUDE') {
+    const targetLineId = normalizeText(input.targetLineId);
+    if (!targetLineId || targetLineId.length > 220) {
+      throw new BomRuleValidationError('Wyjątek EXCLUDE musi wskazywać identyfikator pozycji BOM.');
+    }
+    return { id, action: 'EXCLUDE', targetLineId, reason };
+  }
+  if (action === 'ADD') {
+    return {
+      id,
+      action: 'ADD',
+      reason,
+      line: validateOutput(input.line, id),
+    };
+  }
+  throw new BomRuleValidationError(`Nieznany typ ręcznego wyjątku BOM: „${action}”.`);
+}
+
 function compareLine(before: BomLine, after: BomLine): boolean {
   return before.quantity !== after.quantity
     || before.name !== after.name
