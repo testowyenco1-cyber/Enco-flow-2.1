@@ -130,8 +130,26 @@ function normalizeText(value: unknown): string {
   return String(value ?? '').trim();
 }
 
+const SECTION_FIELD_NAMES: Record<keyof StationSectionsAN, Set<string>> = {
+  A: new Set(['stationCode', 'stationName', 'stationType', 'stationSize', 'projectName', 'client', 'uwagiHandlowe']),
+  B: new Set(['typObudowy', 'rozmiar', 'szerokosc', 'glebokosc', 'wysokosc', 'dataZlecenia', 'dataGotowosci', 'przepustyNN', 'przepustySN', 'pokrywyNN', 'pokrywyNNSaWPyskowicach', 'pokrywySN', 'pokrywySNSaWPyskowicach', 'wkladkiSN', 'wkladkiSNSaWPyskowicach']),
+  C: new Set(['ilosc', 'typ', 'lokalizacja', 'dodatkoweWyposazenie', 'numerDokumentu']),
+  D: new Set(['kolorObudowy', 'kolorDrzwi', 'koloryDodatkowe', 'numeryRal']),
+  E: new Set(['wymaganeOpisy', 'sposobWykonania']),
+  F: new Set(['producent', 'model', 'liczbaPol', 'konfiguracjaPol', 'numerSeryjny', 'parametryTechniczne', 'wkladki', 'kombajnInne', 'dataDostawyPlan', 'dataDostawyFakt', 'dataPlDostawyPyskowice', 'snWPyskowicach']),
+  G: new Set(['rodzajKabla', 'typPrzekroj', 'dlugosc', 'glowicaStrona1', 'glowicaStrona2', 'dataZlecenia', 'dataPlDostawyPyskowice', 'mostSNPyskowicach']),
+  H: new Set(['typRozdzielnicy', 'iloscPol', 'nrNN', 'kategoria', 'dostawca', 'wyposazenieDodatkowe', 'cpzSzkKpl', 'dataGotowosciFakt', 'dataPlDostawyPyskowice', 'nnWPyskowicach']),
+  I: new Set(['tablicaKategoria', 'tablicaWPyskowicach', 'rpwKategoria', 'rpwWPyskowicach', 'wskaznikiTyp', 'wskaznikiIlosc', 'wskaznikiWPyskowicach']),
+  J: new Set(['typ', 'typSterownika', 'wyposazenie', 'zakres', 'informacjeTechniczne', 'dokumentacjaWyslanaDoUzgodnienia', 'sensoryNapieciowe', 'szafkaWPyskowicach', 'akumulatorWPyskowicach', 'masztAntenaWPyskowicach', 'sensoryNapiecioweWPyskowicach']),
+  K: new Set(['trafoProducent', 'trafoTyp', 'trafoMocKVA', 'trafoNumerSeryjny', 'trafoDataDostawyPlan', 'trafoDataPlDostawyPyskowice', 'trafoWPyskowicach', 'tpwVa', 'tpwNumerSeryjny', 'tpwWPyskowicach']),
+  L: new Set(['rysDataWyslania', 'rysDataAkceptacji', 'rysInformacjeOZmianach', 'powStatusDokumentacji', 'powDataZakonczenia', 'powDataWysylkiDTR', 'powDataPrzekazaniaDokumentacji']),
+  M: new Set(['zapDataZapytania', 'zapZakresUslugi', 'zapInformacjeOWycenie', 'zamDataZamowienia', 'zamZakresUslugi', 'zamUzgodnionyTermin', 'zamInformacjeDotyczaceWykonania', 'montazZakres', 'montazDataZlecenia']),
+  N: new Set(['dataTransportu', 'przewoznik', 'adresDostawy', 'kontaktNaBudowie', 'kilometry', 'cenaTransportu', 'numerFaktury', 'dodatkoweOpis', 'dodatkoweSpecyfikacja']),
+};
+
 function isSafeFieldPath(field: string): boolean {
   if (
+    !field ||
     field.length > 180 ||
     field.split('.').some((part) => !part || ['__proto__', 'prototype', 'constructor'].includes(part))
   ) return false;
@@ -140,48 +158,7 @@ function isSafeFieldPath(field: string): boolean {
 
   const sectionMatch = field.match(/^sectionsAN\.([A-N])\.([A-Za-z][A-Za-z0-9_]*)$/);
   if (sectionMatch) {
-    const section = sectionMatch[1] as keyof StationSectionsAN;
-    const fieldName = sectionMatch[2];
-    return Boolean(
-      Object.prototype.hasOwnProperty.call(
-        {
-          A: ['stationCode', 'stationName', 'stationType', 'stationSize', 'projectName', 'client', 'uwagiHandlowe'],
-          B: ['typObudowy', 'rozmiar', 'szerokosc', 'glebokosc', 'wysokosc', 'dataZlecenia', 'dataGotowosci', 'przepustyNN', 'przepustySN', 'pokrywyNN', 'pokrywyNNSaWPyskowicach', 'pokrywySN', 'pokrywySNSaWPyskowicach', 'wkladkiSN', 'wkladkiSNSaWPyskowicach'],
-          C: ['ilosc', 'typ', 'lokalizacja', 'dodatkoweWyposazenie', 'numerDokumentu'],
-          D: ['kolorObudowy', 'kolorDrzwi', 'koloryDodatkowe', 'numeryRal'],
-          E: ['wymaganeOpisy', 'sposobWykonania'],
-          F: ['producent', 'model', 'liczbaPol', 'konfiguracjaPol', 'numerSeryjny', 'parametryTechniczne', 'wkladki', 'kombajnInne', 'dataDostawyPlan', 'dataDostawyFakt', 'dataPlDostawyPyskowice', 'snWPyskowicach'],
-          G: ['rodzajKabla', 'typPrzekroj', 'dlugosc', 'glowicaStrona1', 'glowicaStrona2', 'dataZlecenia', 'dataPlDostawyPyskowice', 'mostSNPyskowicach'],
-          H: ['typRozdzielnicy', 'iloscPol', 'nrNN', 'kategoria', 'dostawca', 'wyposazenieDodatkowe', 'cpzSzkKpl', 'dataGotowosciFakt', 'dataPlDostawyPyskowice', 'nnWPyskowicach'],
-          I: ['tablicaKategoria', 'tablicaWPyskowicach', 'rpwKategoria', 'rpwWPyskowicach', 'wskaznikiTyp', 'wskaznikiIlosc', 'wskaznikiWPyskowicach'],
-          J: ['typ', 'typSterownika', 'wyposazenie', 'zakres', 'informacjeTechniczne', 'dokumentacjaWyslanaDoUzgodnienia', 'sensoryNapieciowe', 'szafkaWPyskowicach', 'akumulatorWPyskowicach', 'masztAntenaWPyskowicach', 'sensoryNapiecioweWPyskowicach'],
-          K: ['trafoProducent', 'trafoTyp', 'trafoMocKVA', 'trafoNumerSeryjny', 'trafoDataDostawyPlan', 'trafoDataPlDostawyPyskowice', 'trafoWPyskowicach', 'tpwVa', 'tpwNumerSeryjny', 'tpwWPyskowicach'],
-          L: ['rysDataWyslania', 'rysDataAkceptacji', 'rysInformacjeOZmianach', 'powStatusDokumentacji', 'powDataZakonczenia', 'powDataWysylkiDTR', 'powDataPrzekazaniaDokumentacji'],
-          M: ['zapDataZapytania', 'zapZakresUslugi', 'zapInformacjeOWycenie', 'zamDataZamowienia', 'zamZakresUslugi', 'zamUzgodnionyTermin', 'zamInformacjeDotyczaceWykonania', 'montazZakres', 'montazDataZlecenia'],
-          N: ['dataTransportu', 'przewoznik', 'adresDostawy', 'kontaktNaBudowie', 'kilometry', 'cenaTransportu', 'numerFaktury', 'dodatkoweOpis', 'dodatkoweSpecyfikacja'],
-        } as Record<string, string[]>,
-        section,
-      ) && ([
-        'A','B','C','D','E','F','G','H','I','J','K','L','M','N',
-      ].includes(section) && (
-        {
-          A: ['stationCode', 'stationName', 'stationType', 'stationSize', 'projectName', 'client', 'uwagiHandlowe'],
-          B: ['typObudowy', 'rozmiar', 'szerokosc', 'glebokosc', 'wysokosc', 'dataZlecenia', 'dataGotowosci', 'przepustyNN', 'przepustySN', 'pokrywyNN', 'pokrywyNNSaWPyskowicach', 'pokrywySN', 'pokrywySNSaWPyskowicach', 'wkladkiSN', 'wkladkiSNSaWPyskowicach'],
-          C: ['ilosc', 'typ', 'lokalizacja', 'dodatkoweWyposazenie', 'numerDokumentu'],
-          D: ['kolorObudowy', 'kolorDrzwi', 'koloryDodatkowe', 'numeryRal'],
-          E: ['wymaganeOpisy', 'sposobWykonania'],
-          F: ['producent', 'model', 'liczbaPol', 'konfiguracjaPol', 'numerSeryjny', 'parametryTechniczne', 'wkladki', 'kombajnInne', 'dataDostawyPlan', 'dataDostawyFakt', 'dataPlDostawyPyskowice', 'snWPyskowicach'],
-          G: ['rodzajKabla', 'typPrzekroj', 'dlugosc', 'glowicaStrona1', 'glowicaStrona2', 'dataZlecenia', 'dataPlDostawyPyskowice', 'mostSNPyskowicach'],
-          H: ['typRozdzielnicy', 'iloscPol', 'nrNN', 'kategoria', 'dostawca', 'wyposazenieDodatkowe', 'cpzSzkKpl', 'dataGotowosciFakt', 'dataPlDostawyPyskowice', 'nnWPyskowicach'],
-          I: ['tablicaKategoria', 'tablicaWPyskowicach', 'rpwKategoria', 'rpwWPyskowicach', 'wskaznikiTyp', 'wskaznikiIlosc', 'wskaznikiWPyskowicach'],
-          J: ['typ', 'typSterownika', 'wyposazenie', 'zakres', 'informacjeTechniczne', 'dokumentacjaWyslanaDoUzgodnienia', 'sensoryNapieciowe', 'szafkaWPyskowicach', 'akumulatorWPyskowicach', 'masztAntenaWPyskowicach', 'sensoryNapiecioweWPyskowicach'],
-          K: ['trafoProducent', 'trafoTyp', 'trafoMocKVA', 'trafoNumerSeryjny', 'trafoDataDostawyPlan', 'trafoDataPlDostawyPyskowice', 'trafoWPyskowicach', 'tpwVa', 'tpwNumerSeryjny', 'tpwWPyskowicach'],
-          L: ['rysDataWyslania', 'rysDataAkceptacji', 'rysInformacjeOZmianach', 'powStatusDokumentacji', 'powDataZakonczenia', 'powDataWysylkiDTR', 'powDataPrzekazaniaDokumentacji'],
-          M: ['zapDataZapytania', 'zapZakresUslugi', 'zapInformacjeOWycenie', 'zamDataZamowienia', 'zamZakresUslugi', 'zamUzgodnionyTermin', 'zamInformacjeDotyczaceWykonania', 'montazZakres', 'montazDataZlecenia'],
-          N: ['dataTransportu', 'przewoznik', 'adresDostawy', 'kontaktNaBudowie', 'kilometry', 'cenaTransportu', 'numerFaktury', 'dodatkoweOpis', 'dodatkoweSpecyfikacja'],
-        } as Record<string, string[]>)[section].includes(fieldName)
-      )),
-    );
+    return SECTION_FIELD_NAMES[sectionMatch[1] as keyof StationSectionsAN].has(sectionMatch[2]);
   }
 
   const itemMatch = field.match(/^items\.([A-Z0-9_]+)\.(status|name|details\.([A-Za-z][A-Za-z0-9_]*))$/);
