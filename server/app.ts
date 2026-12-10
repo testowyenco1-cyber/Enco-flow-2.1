@@ -98,6 +98,7 @@ export async function createConfiguredApp(
     migrationsDir: options.migrationsDir,
     requireApiAuth: authMiddleware.requireApiAuth,
     requireAdmin: authMiddleware.requireAdmin,
+    requireCapability: authMiddleware.requireCapability,
   });
 
   registerAuthRoutes(app, {
