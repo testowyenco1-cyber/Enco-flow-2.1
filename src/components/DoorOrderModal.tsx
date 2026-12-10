@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { DoorOrder, DoorOrderHistoryEntry, formatDatePL, Order } from '../types/enco';
+import { DoorOrder, DoorOrderHistoryEntry, formatDatePL, getLocalDateISO, Order } from '../types/enco';
 import {
   X,
   Check,
@@ -84,12 +84,23 @@ export const DoorOrderModal: React.FC<DoorOrderModalProps> = ({
       setHistoryNote('');
       setError(null);
     } else {
-      // Default initial values for new door order
-      const today = '2026-10-09';
-      setNumerDokumentu('PZD/' + Math.floor(380 + Math.random() * 40) + '/2026');
+      // Default initial values follow the current local date, never a fixed historical date.
+      const now = new Date();
+      const today = getLocalDateISO(now);
+      const nextMonthIndex = now.getMonth() + 1;
+      const nextMonthYear = now.getFullYear() + Math.floor(nextMonthIndex / 12);
+      const normalizedNextMonth = nextMonthIndex % 12;
+      const lastDayOfNextMonth = new Date(nextMonthYear, normalizedNextMonth + 1, 0).getDate();
+      const dueDate = getLocalDateISO(new Date(
+        nextMonthYear,
+        normalizedNextMonth,
+        Math.min(now.getDate(), lastDayOfNextMonth),
+      ));
+      const currentYear = now.getFullYear();
+      setNumerDokumentu('PZD/' + Math.floor(380 + Math.random() * 40) + '/' + currentYear);
       setDataZamowienia(today);
-      setTerminZamowienia('2026-11-09');
-      setKategoria('27/2026/PARAUM/ST');
+      setTerminZamowienia(dueDate);
+      setKategoria(`27/${currentYear}/PARAUM/ST`);
       setNumeryZl(initialZl ? [initialZl] : []);
       setZlInput('');
       setKontrahentRealizacje(initialRealizacje || '');
