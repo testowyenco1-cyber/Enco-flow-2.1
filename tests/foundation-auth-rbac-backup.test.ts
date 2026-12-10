@@ -443,6 +443,18 @@ test('Backup creation, SHA-256 tamper detection, isolated sandbox test-restore, 
      VALUES ($1, $2::jsonb, $3)`,
     ['backup.test.config', JSON.stringify({ preserved: true, nested: { revision: 7 } }), backupActorId],
   );
+  await db.query(
+    `INSERT INTO notifications (
+       id, recipient_user_id, notification_type, title, message,
+       entity_type, entity_id, order_id, task_id, actor_user_id, actor_display_name, metadata
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)`,
+    [
+      'backup_notification_1', backupActorId, 'TASK_ASSIGNED', 'Zadanie przypisane',
+      'Powiadomienie musi wrócić z kopii', 'task', 'backup_task_1',
+      'backup_order_1', 'backup_task_1', backupActorId, 'Critical User',
+      JSON.stringify({ retained: true, sequence: 3 }),
+    ],
+  );
 
   const sampleDocPath = path.join(paths.ordersFilesDir, 'ZL_2026_001', '03_Rozdzielnica_SN', 'schema.txt');
   fs.mkdirSync(path.dirname(sampleDocPath), { recursive: true });
@@ -492,6 +504,7 @@ test('Backup creation, SHA-256 tamper detection, isolated sandbox test-restore, 
   await db.query('DELETE FROM sn_switchgear_inventory WHERE id = $1', ['backup_sn_1']);
   await db.query('DELETE FROM door_orders WHERE id = $1', ['backup_door_1']);
   await db.query('DELETE FROM app_configurations WHERE config_key = $1', ['backup.test.config']);
+  await db.query('DELETE FROM notifications WHERE id = $1', ['backup_notification_1']);
   await db.query('DELETE FROM order_stations WHERE id = $1', ['backup_station_1']);
   await db.query('DELETE FROM orders WHERE id = $1', ['backup_order_1']);
 
@@ -540,6 +553,14 @@ test('Backup creation, SHA-256 tamper detection, isolated sandbox test-restore, 
     ['backup.test.config'],
   );
   assert.deepEqual(restoredConfiguration.rows[0]?.value, { preserved: true, nested: { revision: 7 } });
+
+  const restoredNotification = await db.query<{ title: string; message: string; metadata: any }>(
+    'SELECT title, message, metadata FROM notifications WHERE id = $1',
+    ['backup_notification_1'],
+  );
+  assert.equal(restoredNotification.rows[0]?.title, 'Zadanie przypisane');
+  assert.equal(restoredNotification.rows[0]?.message, 'Powiadomienie musi wrócić z kopii');
+  assert.deepEqual(restoredNotification.rows[0]?.metadata, { retained: true, sequence: 3 });
 
   const preRestoreRows = await db.query<{ backup_type: string }>(
     `SELECT backup_type FROM system_backups WHERE id = $1`,
