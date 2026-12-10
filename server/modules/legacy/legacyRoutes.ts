@@ -15,7 +15,7 @@ import { listActiveTaskAssignees } from '../auth/authService.ts';
 import { getClientIp, type AuthenticatedRequest } from '../auth/authMiddleware.ts';
 import { createTask, deleteTask, listTasks, updateTaskStatus } from '../tasks/taskService.ts';
 import { listSnSwitchgear, saveSnSwitchgear, SnSwitchgearServiceError } from '../snSwitchgear/snSwitchgearService.ts';
-import { createSnSwitchgearAllocation, getSnInventoryAvailability, listSnInventoryAvailability, listSnSwitchgearAllocations, SnAllocationServiceError, updateSnSwitchgearAllocationStatus } from '../snSwitchgear/snAllocationService.ts';
+import { createSnSwitchgearAllocation, listSnInventoryAvailability, listSnSwitchgearAllocations, SnAllocationServiceError, updateSnSwitchgearAllocationStatus } from '../snSwitchgear/snAllocationService.ts';
 import { listDoorOrders, saveDoorOrders, resetDoorOrdersToDefaults, DoorOrderServiceError } from '../doorOrders/doorOrderService.ts';
 import { loadConfiguration, saveConfiguration } from '../configuration/configurationService.ts';
 import type { DataRootPaths } from '../../storage/dataRoot.ts';
