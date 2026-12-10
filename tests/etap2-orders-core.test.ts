@@ -319,6 +319,69 @@ test('Multi-station ZL CRUD, READY HTTP 400 validation, tasks PG lookup, files o
 
   const adminCookie = await bootstrapAdmin(srv.baseUrl);
 
+  // Door orders are persisted in PostgreSQL and retain field-level concurrent edit protection.
+  const doorReadRes = await fetch(`${srv.baseUrl}/api/door-orders`, {
+    headers: { Cookie: adminCookie },
+  });
+  assert.equal(doorReadRes.status, 200);
+  const doorReadBody = (await doorReadRes.json()) as { doorOrders: any[] };
+  assert.equal(doorReadBody.doorOrders.length, 4);
+  const originalDoorOrder = doorReadBody.doorOrders.find((order) => order.id === 'door_ord_1');
+  assert.ok(originalDoorOrder);
+
+  const changedDoorOrder = {
+    ...originalDoorOrder,
+    uwagi: 'Testowo zaktualizowano uwagi w PostgreSQL',
+    updatedAt: new Date().toISOString(),
+  };
+  const doorSaveRes = await fetch(`${srv.baseUrl}/api/door-orders`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({
+      doorOrders: [changedDoorOrder],
+      baseDoorOrders: [originalDoorOrder],
+      deletedIds: [],
+      merge: true,
+    }),
+  });
+  assert.equal(doorSaveRes.status, 200);
+
+  const staleDoorEdit = {
+    ...originalDoorOrder,
+    uwagi: 'Inna zmiana wprowadzona na nieaktualnej wersji',
+    updatedAt: new Date(Date.now() + 1000).toISOString(),
+  };
+  const conflictDoorRes = await fetch(`${srv.baseUrl}/api/door-orders`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({
+      doorOrders: [staleDoorEdit],
+      baseDoorOrders: [originalDoorOrder],
+      deletedIds: [],
+      merge: true,
+    }),
+  });
+  assert.equal(conflictDoorRes.status, 409);
+  const conflictDoorBody = (await conflictDoorRes.json()) as { conflict: boolean; fields: string[] };
+  assert.equal(conflictDoorBody.conflict, true);
+  assert.ok(conflictDoorBody.fields.some((field) => field.includes('uwagi')));
+
+  const deleteDoorRes = await fetch(`${srv.baseUrl}/api/door-orders`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({ doorOrders: [], baseDoorOrders: [], deletedIds: ['door_ord_4'], merge: true }),
+  });
+  assert.equal(deleteDoorRes.status, 200);
+  assert.equal((await deleteDoorRes.json() as { count: number }).count, 3);
+
+  const resetDoorRes = await fetch(`${srv.baseUrl}/api/reset-data`, {
+    method: 'POST',
+    headers: { Cookie: adminCookie },
+  });
+  assert.equal(resetDoorRes.status, 200);
+  const resetDoorBody = (await resetDoorRes.json()) as { doorOrders: any[] };
+  assert.equal(resetDoorBody.doorOrders.length, 4);
+
   // Create a 'plochocinska' department user for folder RBAC test
   const createPlochRes = await fetch(`${srv.baseUrl}/api/admin/users`, {
     method: 'POST',
