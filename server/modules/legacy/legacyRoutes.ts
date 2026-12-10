@@ -15,6 +15,7 @@ import { listActiveTaskAssignees } from '../auth/authService.ts';
 import { getClientIp, type AuthenticatedRequest } from '../auth/authMiddleware.ts';
 import { createTask, deleteTask, listTasks, updateTaskStatus } from '../tasks/taskService.ts';
 import { listSnSwitchgear, saveSnSwitchgear, SnSwitchgearServiceError } from '../snSwitchgear/snSwitchgearService.ts';
+import { createSnSwitchgearAllocation, getSnInventoryAvailability, listSnInventoryAvailability, listSnSwitchgearAllocations, SnAllocationServiceError, updateSnSwitchgearAllocationStatus } from '../snSwitchgear/snAllocationService.ts';
 import { listDoorOrders, saveDoorOrders, resetDoorOrdersToDefaults, DoorOrderServiceError } from '../doorOrders/doorOrderService.ts';
 import { loadConfiguration, saveConfiguration } from '../configuration/configurationService.ts';
 import type { DataRootPaths } from '../../storage/dataRoot.ts';
@@ -332,6 +333,83 @@ export function registerLegacyBusinessRoutes(
       }
       console.error('Error saving SN switchgear inventory:', err);
       return res.status(500).json({ success: false, error: 'Błąd zapisu zestawienia rozdzielnic SN' });
+    }
+  });
+
+  // SN switchgear allocations — quantity reservation and Pyskowice hand-off.
+  app.get('/api/sn-switchgear/allocations', deps.requireApiAuth, async (req, res) => {
+    try {
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+      const orderId = typeof req.query?.orderId === 'string' ? req.query.orderId : undefined;
+      const inventoryId = typeof req.query?.inventoryId === 'string' ? req.query.inventoryId : undefined;
+      const stationId = typeof req.query?.stationId === 'string' ? req.query.stationId : undefined;
+      const allocations = await listSnSwitchgearAllocations(db, { orderId, inventoryId, stationId });
+      return res.json({ success: true, allocations, timestamp: Date.now() });
+    } catch (err) {
+      console.error('Error reading SN switchgear allocations:', err);
+      return res.status(500).json({ success: false, error: 'Nie udało się pobrać alokacji rozdzielnic SN.' });
+    }
+  });
+
+  app.get('/api/sn-switchgear/availability', deps.requireApiAuth, async (_req, res) => {
+    try {
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+      const availability = await listSnInventoryAvailability(db);
+      return res.json({ success: true, availability, timestamp: Date.now() });
+    } catch (err) {
+      console.error('Error reading SN inventory availability:', err);
+      return res.status(500).json({ success: false, error: 'Nie udało się pobrać dostępnych ilości rozdzielnic SN.' });
+    }
+  });
+
+  app.post('/api/sn-switchgear/allocations', deps.requireApiAuth, deps.requireItemPermission('ROZDZIELNICA_SN'), async (req: AuthenticatedRequest, res) => {
+    try {
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+      const allocation = await createSnSwitchgearAllocation(
+        db,
+        {
+          id: `sna_${randomBytes(12).toString('hex')}`,
+          inventoryId: typeof req.body?.inventoryId === 'string' ? req.body.inventoryId : '',
+          orderId: typeof req.body?.orderId === 'string' ? req.body.orderId : '',
+          stationId: typeof req.body?.stationId === 'string' ? req.body.stationId : '',
+          quantity: req.body?.quantity,
+          notes: req.body?.notes,
+        },
+        req.authUser as AuthUser,
+        getClientIp(req),
+      );
+      return res.status(201).json({ success: true, allocation, timestamp: Date.now() });
+    } catch (err) {
+      if (err instanceof SnAllocationServiceError) {
+        return res.status(err.statusCode).json({ success: false, error: err.message });
+      }
+      console.error('Error creating SN switchgear allocation:', err);
+      return res.status(500).json({ success: false, error: 'Nie udało się zarezerwować rozdzielnicy SN.' });
+    }
+  });
+
+  app.patch('/api/sn-switchgear/allocations/:allocationId/status', deps.requireApiAuth, deps.requireItemPermission('ROZDZIELNICA_SN'), async (req: AuthenticatedRequest, res) => {
+    try {
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+      const allocation = await updateSnSwitchgearAllocationStatus(
+        db,
+        String(req.params.allocationId || ''),
+        req.body?.status,
+        req.body?.notes,
+        req.authUser as AuthUser,
+        getClientIp(req),
+      );
+      return res.json({ success: true, allocation, timestamp: Date.now() });
+    } catch (err) {
+      if (err instanceof SnAllocationServiceError) {
+        return res.status(err.statusCode).json({ success: false, error: err.message });
+      }
+      console.error('Error changing SN switchgear allocation status:', err);
+      return res.status(500).json({ success: false, error: 'Nie udało się zmienić statusu alokacji rozdzielnicy SN.' });
     }
   });
 
