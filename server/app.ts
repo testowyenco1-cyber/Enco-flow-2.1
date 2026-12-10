@@ -18,6 +18,7 @@ import { importLegacyDoorOrdersIfEmpty } from './modules/doorOrders/doorOrderSer
 import { registerFileRoutes } from './modules/files/fileRoutes.ts';
 import { registerLegacyBusinessRoutes } from './modules/legacy/legacyRoutes.ts';
 import { registerNotificationRoutes } from './modules/notifications/notificationRoutes.ts';
+import { registerBomRoutes } from './modules/bom/bomRoutes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -123,6 +124,12 @@ export async function createConfiguredApp(
   registerNotificationRoutes(app, {
     getDb,
     requireApiAuth: authMiddleware.requireApiAuth,
+  });
+
+  registerBomRoutes(app, {
+    getDb,
+    requireApiAuth: authMiddleware.requireApiAuth,
+    requireCapability: authMiddleware.requireCapability,
   });
 
   registerAuthRoutes(app, {
