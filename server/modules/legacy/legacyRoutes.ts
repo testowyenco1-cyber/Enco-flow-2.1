@@ -15,7 +15,7 @@ import { recordAuditEvent } from '../audit/auditService.ts';
 import { listActiveTaskAssignees } from '../auth/authService.ts';
 import { getClientIp, type AuthenticatedRequest } from '../auth/authMiddleware.ts';
 import { createTask, deleteTask, listTasks, updateTaskStatus } from '../tasks/taskService.ts';
-import { INITIAL_SN_SWITCHGEAR, listSnSwitchgear, saveSnSwitchgear, SnSwitchgearServiceError } from '../snSwitchgear/snSwitchgearService.ts';
+import { listSnSwitchgear, saveSnSwitchgear, SnSwitchgearServiceError } from '../snSwitchgear/snSwitchgearService.ts';
 import type { DataRootPaths } from '../../storage/dataRoot.ts';
 
 const INITIAL_SN_CATALOG = {
