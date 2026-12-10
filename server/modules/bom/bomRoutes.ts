@@ -1,4 +1,4 @@
-import type { Express, Request, Response } from 'express';
+import type { Express, Response } from 'express';
 import type { AuthUser } from '../../../shared/types/auth.ts';
 import type { UserRoleProfile } from '../../../shared/rbac/permissions.ts';
 import type { SqlExecutor } from '../../db/sqlExecutor.ts';
