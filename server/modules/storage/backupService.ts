@@ -17,6 +17,7 @@ const BACKUP_TABLES = [
   'schema_migrations',
   'system_meta',
   'users',
+  'notifications',
   'user_departments',
   'user_sessions',
   'login_attempts',
@@ -466,6 +467,7 @@ async function importSnapshotTablesIntoDb(
     DELETE FROM orders;
     DELETE FROM customer_contacts;
     DELETE FROM customers;
+    DELETE FROM notifications;
     DELETE FROM user_sessions;
     DELETE FROM user_departments;
     DELETE FROM login_attempts;
@@ -499,6 +501,7 @@ async function importSnapshotTablesIntoDb(
   // Restore in parent-first order to satisfy foreign-key dependencies.
   await insertRows('system_meta', snapshot.tables.system_meta || []);
   await insertRows('users', snapshot.tables.users || []);
+  await insertRows('notifications', snapshot.tables.notifications || []);
   await insertRows('user_departments', snapshot.tables.user_departments || []);
   await insertRows('user_sessions', snapshot.tables.user_sessions || []);
   await insertRows('login_attempts', snapshot.tables.login_attempts || []);
