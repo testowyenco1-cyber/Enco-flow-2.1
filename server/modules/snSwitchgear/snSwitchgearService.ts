@@ -160,6 +160,13 @@ export async function saveSnSwitchgear(
 
     const uniqueDeletedIds = Array.from(new Set(deletedIds.filter((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id))));
     for (const id of uniqueDeletedIds) {
+      const allocationHistory = await tx.query<{ count: number | string }>(
+        'SELECT COUNT(*) AS count FROM sn_switchgear_allocations WHERE inventory_id = $1',
+        [id],
+      );
+      if (Number(allocationHistory.rows[0]?.count || 0) > 0) {
+        throw new SnSwitchgearServiceError(409, 'Nie można usunąć rozdzielnicy SN, która posiada historię rezerwacji lub alokacji.');
+      }
       await tx.query('DELETE FROM sn_switchgear_inventory WHERE id = $1', [id]);
     }
 
@@ -174,6 +181,26 @@ export async function saveSnSwitchgear(
         [record.id],
       );
       if (current.rows[0]) {
+        const allocationTotals = await tx.query<{ allocated_quantity: number | string }>(
+          `SELECT COALESCE(SUM(quantity), 0) AS allocated_quantity
+           FROM sn_switchgear_allocations
+           WHERE inventory_id = $1
+             AND status IN ('RESERVED', 'SENT_TO_PYSKOWICE', 'RECEIVED_PYSKOWICE', 'INSTALLED')`,
+          [record.id],
+        );
+        const allocatedQuantity = Number(allocationTotals.rows[0]?.allocated_quantity || 0);
+        if (record.ilosc < allocatedQuantity) {
+          throw new SnSwitchgearServiceError(
+            409,
+            `Nie można zmniejszyć ilości poniżej aktywnych rezerwacji (${allocatedQuantity} szt.).`,
+          );
+        }
+        if (allocatedQuantity > 0 && record.category !== 'WAREHOUSE') {
+          throw new SnSwitchgearServiceError(
+            409,
+            'Nie można zmienić kategorii magazynowej pozycji posiadającej aktywne rezerwacje.',
+          );
+        }
         await tx.query(
           `UPDATE sn_switchgear_inventory
            SET type = $1, category = $2, rodzaj = $3, ilosc = $4, termin_dostawy = $5,
