@@ -176,7 +176,7 @@ async function calculateFileSha256(filePath: string): Promise<string> {
   const hash = createHash('sha256');
   await new Promise<void>((resolve, reject) => {
     const input = fs.createReadStream(filePath);
-    input.on('data', (chunk: Buffer) => hash.update(chunk));
+    input.on('data', (chunk: Buffer) => { hash.update(chunk); });
     input.once('error', reject);
     input.once('end', resolve);
   });
