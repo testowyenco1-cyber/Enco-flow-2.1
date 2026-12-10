@@ -14,6 +14,7 @@ import type { SqlExecutor } from '../../db/sqlExecutor.ts';
 import { recordAuditEvent } from '../audit/auditService.ts';
 import { listActiveTaskAssignees } from '../auth/authService.ts';
 import { getClientIp, type AuthenticatedRequest } from '../auth/authMiddleware.ts';
+import { createTask, deleteTask, listTasks, updateTaskStatus } from '../tasks/taskService.ts';
 import type { DataRootPaths } from '../../storage/dataRoot.ts';
 
 const INITIAL_SN_SWITCHGEAR = [
@@ -241,13 +242,7 @@ export function registerLegacyBusinessRoutes(
       actorDisplayName: req.authUser.displayName,
       actionType,
       entityType,
-      entityId,
-      metadata,
-      ipAddress: getClientIp(req),
-    }).catch(() => undefined);
-  };
-
-  // Tasks — assignees and orders sourced from PostgreSQL!
+      ent  // Tasks — persistent PostgreSQL registry.
   app.get('/api/tasks/meta', deps.requireApiAuth, async (_req, res) => {
     try {
       const db = deps.getDb();
@@ -260,11 +255,12 @@ export function registerLegacyBusinessRoutes(
     }
   });
 
-  app.get('/api/tasks', deps.requireApiAuth, (_req, res) => {
+  app.get('/api/tasks', deps.requireApiAuth, async (_req, res) => {
     try {
-      const { tasksFile } = resolveLegacyPaths();
-      const tasks = readOrSeedJson<any[]>(tasksFile, []);
-      return res.json({ success: true, tasks: Array.isArray(tasks) ? tasks : [], timestamp: Date.now() });
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+      const tasks = await listTasks(db);
+      return res.json({ success: true, tasks, timestamp: Date.now() });
     } catch (err) {
       console.error('Reading tasks failed:', err);
       return res.status(500).json({ success: false, error: 'Nie udało się pobrać zadań.' });
@@ -277,13 +273,14 @@ export function registerLegacyBusinessRoutes(
       if (actor.departments.length === 0 && !actor.isAdmin) {
         return res.status(403).json({ success: false, error: 'Konto tylko do podglądu nie może tworzyć zadań.' });
       }
-      const orderId = typeof req.body?.orderId === 'string' ? req.body.orderId : '';
+
+      const orderId = typeof req.body?.orderId === 'string' ? req.body.orderId.trim() : '';
       const description = typeof req.body?.description === 'string' ? req.body.description.trim() : '';
       const dueDate = typeof req.body?.dueDate === 'string' ? req.body.dueDate : '';
       const assigneeType = req.body?.assigneeType;
-      const { tasksFile } = resolveLegacyPaths();
       const db = deps.getDb();
       if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+
       const orderRes = await db.query<{
         id: string;
         order_number: string;
@@ -295,20 +292,22 @@ export function registerLegacyBusinessRoutes(
       if (!description || description.length > 500) {
         return res.status(400).json({ success: false, error: 'Opis zadania jest wymagany (maksymalnie 500 znaków).' });
       }
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate) || Number.isNaN(new Date(`${dueDate}T00:00:00`).getTime())) {
+      const parsedDueDate = /^\\d{4}-\\d{2}-\\d{2}$/.test(dueDate) ? new Date(`${dueDate}T00:00:00Z`) : null;
+      if (!parsedDueDate || Number.isNaN(parsedDueDate.getTime()) || parsedDueDate.toISOString().slice(0, 10) !== dueDate) {
         return res.status(400).json({ success: false, error: 'Wybierz prawidłowy termin wykonania.' });
       }
       const users = await listActiveTaskAssignees(db);
 
-      let assigneeDepartment: string | undefined;
+      let assigneeDepartment: AuthDepartmentId | undefined;
       let assigneeUserId: string | undefined;
       let assigneeName = '';
       if (assigneeType === 'department') {
-        assigneeDepartment = req.body?.assigneeDepartment;
-        if (!ALLOWED_AUTH_DEPARTMENTS.includes(assigneeDepartment as AuthDepartmentId)) {
+        const requestedDepartment = req.body?.assigneeDepartment;
+        if (!ALLOWED_AUTH_DEPARTMENTS.includes(requestedDepartment as AuthDepartmentId)) {
           return res.status(400).json({ success: false, error: 'Wybierz prawidłowy dział odpowiedzialny.' });
         }
-        assigneeName = DEPARTMENT_LABELS[assigneeDepartment as AuthDepartmentId] || assigneeDepartment!;
+        assigneeDepartment = requestedDepartment as AuthDepartmentId;
+        assigneeName = DEPARTMENT_LABELS[assigneeDepartment] || assigneeDepartment;
       } else if (assigneeType === 'person') {
         assigneeUserId = typeof req.body?.assigneeUserId === 'string' ? req.body.assigneeUserId : '';
         const assignee = users.find((user) => user.id === assigneeUserId);
@@ -319,29 +318,24 @@ export function registerLegacyBusinessRoutes(
         return res.status(400).json({ success: false, error: 'Wybierz osobę albo dział odpowiedzialny.' });
       }
 
-      const now = new Date().toISOString();
-      const task = {
-        id: `task_${randomBytes(12).toString('hex')}`,
-        orderId,
-        orderNumber: String(orderRow.order_number || ''),
-        projectName: String(orderRow.project_name || ''),
-        client: String(orderRow.client || ''),
-        description,
-        assigneeType,
-        assigneeDepartment,
-        assigneeUserId,
-        assigneeName,
-        dueDate,
-        status: 'todo',
-        createdByUserId: actor.id,
-        createdByName: actor.displayName,
-        createdAt: now,
-        updatedAt: now,
-      };
-      const tasks = readOrSeedJson<any[]>(tasksFile, []);
-      tasks.push(task);
-      writeJsonAtomically(tasksFile, tasks);
-      await auditLegacyMutation(req, 'TASK_CREATED', 'task', task.id, { orderId, assigneeName });
+      const task = await createTask(
+        db,
+        {
+          id: `task_${randomBytes(12).toString('hex')}`,
+          orderId,
+          orderNumber: String(orderRow.order_number || ''),
+          projectName: String(orderRow.project_name || ''),
+          client: String(orderRow.client || ''),
+          description,
+          assigneeType,
+          assigneeDepartment,
+          assigneeUserId,
+          assigneeName,
+          dueDate,
+        },
+        actor,
+        getClientIp(req),
+      );
       return res.status(201).json({ success: true, task });
     } catch (err) {
       console.error('Creating task failed:', err);
@@ -359,14 +353,11 @@ export function registerLegacyBusinessRoutes(
       if (!['todo', 'in_progress', 'done'].includes(status)) {
         return res.status(400).json({ success: false, error: 'Nieprawidłowy status zadania.' });
       }
-      const { tasksFile } = resolveLegacyPaths();
-      const tasks = readOrSeedJson<any[]>(tasksFile, []);
-      const index = tasks.findIndex((task) => task.id === req.params.taskId);
-      if (index < 0) return res.status(404).json({ success: false, error: 'Nie znaleziono zadania.' });
-      tasks[index] = { ...tasks[index], status, updatedAt: new Date().toISOString() };
-      writeJsonAtomically(tasksFile, tasks);
-      await auditLegacyMutation(req, 'TASK_STATUS_UPDATED', 'task', String(req.params.taskId), { status });
-      return res.json({ success: true, task: tasks[index] });
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+      const task = await updateTaskStatus(db, String(req.params.taskId), status, actor, getClientIp(req));
+      if (!task) return res.status(404).json({ success: false, error: 'Nie znaleziono zadania.' });
+      return res.json({ success: true, task });
     } catch (err) {
       console.error('Updating task failed:', err);
       return res.status(500).json({ success: false, error: 'Nie udało się zmienić statusu zadania.' });
@@ -379,17 +370,18 @@ export function registerLegacyBusinessRoutes(
       if (!actor.isAdmin && actor.departments.length === 0) {
         return res.status(403).json({ success: false, error: 'Konto tylko do podglądu nie może usuwać zadań.' });
       }
-      const { tasksFile } = resolveLegacyPaths();
-      const tasks = readOrSeedJson<any[]>(tasksFile, []);
-      const task = tasks.find((item) => item.id === req.params.taskId);
-      if (!task) return res.status(404).json({ success: false, error: 'Nie znaleziono zadania.' });
-      const remaining = tasks.filter((item) => item.id !== task.id);
-      writeJsonAtomically(tasksFile, remaining);
-      await auditLegacyMutation(req, 'TASK_DELETED', 'task', task.id);
+      const db = deps.getDb();
+      if (!db) return res.status(503).json({ success: false, error: 'Baza danych niedostępna.' });
+      const deleted = await deleteTask(db, String(req.params.taskId), actor, getClientIp(req));
+      if (!deleted) return res.status(404).json({ success: false, error: 'Nie znaleziono zadania.' });
       return res.json({ success: true });
     } catch (err) {
       console.error('Deleting task failed:', err);
       return res.status(500).json({ success: false, error: 'Nie udało się usunąć zadania.' });
+    }
+  });
+
+res.status(500).json({ success: false, error: 'Nie udało się usunąć zadania.' });
     }
   });
 
