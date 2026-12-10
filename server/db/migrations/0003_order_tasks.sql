@@ -16,7 +16,19 @@ CREATE TABLE IF NOT EXISTS order_tasks (
   ),
   assignee_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
   assignee_name TEXT NOT NULL DEFAULT '',
-  due_date TEXT NOT NULL CHECK (due_date ~ '^\d{4}-\d{2}-\d{2}$'),
+  due_date TEXT NOT NULL CHECK (due_date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}),
+  status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'in_progress', 'done')),
+  created_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_by_name TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_order_tasks_due_date ON order_tasks (due_date, status);
+CREATE INDEX IF NOT EXISTS idx_order_tasks_order_id ON order_tasks (order_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_order_tasks_assignee_department ON order_tasks (assignee_department, status);
+CREATE INDEX IF NOT EXISTS idx_order_tasks_assignee_user ON order_tasks (assignee_user_id, status);
+),
   status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'in_progress', 'done')),
   created_by_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
   created_by_name TEXT NOT NULL DEFAULT '',
