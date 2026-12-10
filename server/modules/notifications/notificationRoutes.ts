@@ -12,8 +12,9 @@ function isVisibleToUser(
   notification: { recipientUserId?: string; recipientDepartment?: string },
   userId: string,
   departments: string[],
+  isAdmin: boolean,
 ): boolean {
-  return notification.recipientUserId === userId
+  return isAdmin || notification.recipientUserId === userId
     || Boolean(notification.recipientDepartment && departments.includes(notification.recipientDepartment));
 }
 
@@ -36,6 +37,7 @@ export function registerNotificationRoutes(
         req.authUser.id,
         req.authUser.departments,
         limit,
+        req.authUser.isAdmin,
       );
       return res.json({
         success: true,
@@ -64,6 +66,7 @@ export function registerNotificationRoutes(
         notificationId,
         req.authUser.id,
         req.authUser.departments,
+        req.authUser.isAdmin,
       );
       if (!changed) {
         return res.status(404).json({ success: false, error: 'Nie znaleziono nieprzeczytanego powiadomienia.' });
@@ -85,6 +88,7 @@ export function registerNotificationRoutes(
         db,
         req.authUser.id,
         req.authUser.departments,
+        req.authUser.isAdmin,
       );
       return res.json({ success: true, changedCount });
     } catch (error) {
@@ -109,7 +113,7 @@ export function registerNotificationRoutes(
     res.write('event: ready\ndata: {"connected":true}\n\n');
 
     const unsubscribe = subscribeNotifications((notification) => {
-      if (!isVisibleToUser(notification, user.id, user.departments)) return;
+      if (!isVisibleToUser(notification, user.id, user.departments, user.isAdmin)) return;
       res.write(
         `id: ${notification.id}\nevent: notification\ndata: ${JSON.stringify(notification)}\n\n`,
       );
