@@ -446,33 +446,40 @@ test('Multi-station ZL CRUD, READY HTTP 400 validation, tasks PG lookup, files o
 
   // 5. File upload bound to orderId + stationId + itemId, RBAC 403 on unauthorized folder, rename survival
   const sampleBytes = Buffer.from('PDF_BINARY_DATA_ENCO_ETAP2', 'utf-8');
-  const uploadForbiddenRes = await fetch(`${srv.baseUrl}/api/files/upload`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: plochCookie },
-    body: JSON.stringify({
-      orderId: 'ord_multi_1',
-      folderKey: '03_Rozdzielnica_SN',
-      fileName: 'forbidden.pdf',
-      base64Data: sampleBytes.toString('base64'),
-    }),
-  });
+  const forbiddenForm = new FormData();
+  forbiddenForm.append('orderId', 'ord_multi_1');
+  forbiddenForm.append('folderKey', '03_Rozdzielnica_SN');
+  forbiddenForm.append('file', new Blob([new Uint8Array(sampleBytes)], { type: 'application/pdf' }), 'forbidden.pdf');
+  const uploadForbiddenRes = await fetch(
+    `${srv.baseUrl}/api/files/upload?folderKey=03_Rozdzielnica_SN`,
+    {
+      method: 'POST',
+      headers: { Cookie: plochCookie },
+      body: forbiddenForm,
+    },
+  );
   assert.equal(uploadForbiddenRes.status, 403);
 
-  const uploadRes = await fetch(`${srv.baseUrl}/api/files/upload`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
-    body: JSON.stringify({
-      orderId: 'ord_multi_1',
-      stationId: station2Id,
-      itemId: mostItem.id,
-      folderKey: '05_Mosty_i_Szynoprzewody',
-      fileName: 'most_st2.pdf',
-      base64Data: `data:application/pdf;base64,${sampleBytes.toString('base64')}`,
-    }),
-  });
-  assert.equal(uploadRes.status, 200);
+  const uploadForm = new FormData();
+  uploadForm.append('orderId', 'ord_multi_1');
+  uploadForm.append('stationId', station2Id);
+  uploadForm.append('itemId', mostItem.id);
+  uploadForm.append('folderKey', '05_Mosty_i_Szynoprzewody');
+  uploadForm.append('file', new Blob([new Uint8Array(sampleBytes)], { type: 'application/pdf' }), 'most_st2.pdf');
+
+  const uploadRes = await fetch(
+    `${srv.baseUrl}/api/files/upload?folderKey=05_Mosty_i_Szynoprzewody`,
+    {
+      method: 'POST',
+      headers: { Cookie: adminCookie },
+      body: uploadForm,
+    },
+  );
+  assert.equal(uploadRes.status, 201);
   const uploadBody = (await uploadRes.json()) as { attachment: any };
   assert.ok(uploadBody.attachment.diskPath.startsWith('files/orders/ord_multi_1/'));
+  assert.equal(uploadBody.attachment.sizeBytes, sampleBytes.length);
+  assert.match(uploadBody.attachment.sha256, /^[a-f0-9]{64}$/);
 
   // Rename orderNumber -> file stored by orderId remains accessible and downloadable!
   const renameRes = await fetch(`${srv.baseUrl}/api/orders/ord_multi_1`, {
