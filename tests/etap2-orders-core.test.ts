@@ -443,6 +443,30 @@ test('Multi-station ZL CRUD, READY HTTP 400 validation, tasks PG lookup, files o
   assert.equal(taskRes.status, 201);
   const taskBody = (await taskRes.json()) as { task: any };
   assert.equal(taskBody.task.orderNumber, 'ZL 202/2026');
+  assert.equal(taskBody.task.status, 'todo');
+
+  const taskListRes = await fetch(`${srv.baseUrl}/api/tasks`, {
+    headers: { Cookie: adminCookie },
+  });
+  assert.equal(taskListRes.status, 200);
+  const taskListBody = (await taskListRes.json()) as { tasks: any[] };
+  assert.ok(taskListBody.tasks.some((task) => task.id === taskBody.task.id));
+
+  const taskStatusRes = await fetch(`${srv.baseUrl}/api/tasks/${encodeURIComponent(taskBody.task.id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+    body: JSON.stringify({ status: 'in_progress' }),
+  });
+  assert.equal(taskStatusRes.status, 200);
+  const updatedTaskBody = (await taskStatusRes.json()) as { task: any };
+  assert.equal(updatedTaskBody.task.status, 'in_progress');
+
+  const taskListAfterUpdate = await fetch(`${srv.baseUrl}/api/tasks`, {
+    headers: { Cookie: adminCookie },
+  });
+  assert.equal(taskListAfterUpdate.status, 200);
+  const taskListAfterUpdateBody = (await taskListAfterUpdate.json()) as { tasks: any[] };
+  assert.equal(taskListAfterUpdateBody.tasks.find((task) => task.id === taskBody.task.id)?.status, 'in_progress');
 
   // 5. File upload bound to orderId + stationId + itemId, RBAC 403 on unauthorized folder, rename survival
   const sampleBytes = Buffer.from('PDF_BINARY_DATA_ENCO_ETAP2', 'utf-8');
