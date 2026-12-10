@@ -481,6 +481,26 @@ test('Multi-station ZL CRUD, READY HTTP 400 validation, tasks PG lookup, files o
   assert.equal(uploadBody.attachment.sizeBytes, sampleBytes.length);
   assert.match(uploadBody.attachment.sha256, /^[a-f0-9]{64}$/);
 
+  // A duplicate name must be rejected without deleting or replacing the existing file.
+  const duplicateForm = new FormData();
+  duplicateForm.append('orderId', 'ord_multi_1');
+  duplicateForm.append('stationId', station2Id);
+  duplicateForm.append('itemId', mostItem.id);
+  duplicateForm.append('folderKey', '05_Mosty_i_Szynoprzewody');
+  duplicateForm.append('file', new Blob([new Uint8Array(Buffer.from('SHOULD_NOT_REPLACE'))], { type: 'application/pdf' }), 'most_st2.pdf');
+  const duplicateUploadRes = await fetch(
+    `${srv.baseUrl}/api/files/upload?folderKey=05_Mosty_i_Szynoprzewody`,
+    { method: 'POST', headers: { Cookie: adminCookie }, body: duplicateForm },
+  );
+  assert.equal(duplicateUploadRes.status, 409);
+
+  const preservedDownload = await fetch(
+    `${srv.baseUrl}/api/files/download?id=${encodeURIComponent(uploadBody.attachment.id)}`,
+    { headers: { Cookie: adminCookie } },
+  );
+  assert.equal(preservedDownload.status, 200);
+  assert.equal(await preservedDownload.text(), 'PDF_BINARY_DATA_ENCO_ETAP2');
+
   // Rename orderNumber -> file stored by orderId remains accessible and downloadable!
   const renameRes = await fetch(`${srv.baseUrl}/api/orders/ord_multi_1`, {
     method: 'PATCH',
